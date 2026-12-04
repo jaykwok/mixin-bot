@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { buildLocalTools } from "./native-tools.ts";
+import { ResultFiles, removeResultDirectories } from "../../src/durable/results/files.ts";
+import { configuredRootlessTasks } from "../../src/core/task-backend.ts";
+import { referencedResults, resultReferences } from "../../src/durable/results/references.ts";
+import { extractDocument } from "../../src/agent/document-extract.ts";
+import { documentWorkTools } from "../../src/agent/modules/document-work/tools.ts";
+import { runMemberTool, toolNamed } from "./member-tools.ts";
+
+const root = process.argv[2]!, temp = join(root, "caller"), workspace = join(root, "workspace"), index = join(root, "index");
+await Promise.all([temp, workspace, index].map(path => mkdir(path)));
+await mkdir(join(root, "control"), { mode: 0o700 });
+await writeFile(join(index, "materials.md"), "synthetic reference");
+const tools = await buildLocalTools({ workspaceDir: workspace, tempDir: temp, phone: "synthetic", scope: { kind: "group", groupId: "synthetic" }, venvDir: join(root, "absent-venv"), materialsIndexPath: join(index, "materials.md"), resourceReadDirs: [join(root, "control")] });
+const call = (name: string, args: object) => tools.find(tool => tool.name === name)!.execute(name, args, undefined, undefined, {} as never);
+const first = await call("bash", { command: 'printf owned > "$PI_USER_TMP/output"; printf "TASK_PATH:%s\\n" "$PI_USER_TMP"' });
+const text = first.content.filter(item => item.type === "text").map(item => item.text).join("\n");
+const path = text.match(/TASK_PATH:([^\r\n]+)/)?.[1]; assert(path, text);
+assert.equal(await readFile(join(path, "output"), "utf8"), "owned");
+await assert.rejects(call("read", { path: join(root, "control/manager.json") }), /管理目录与回执/);
+await writeFile(join(root, "control/private.docx"), "synthetic private input");
+await symlink(join(root, "control"), join(workspace, "manager-alias"));
+for (const [workspaceDir, source] of [[root, "control/private.docx"], [workspace, "manager-alias/private.docx"]]) {
+  const options = { workspaceDir: workspaceDir!, tempDir: temp, indexPath: join(index, "materials.md"), venvDir: join(root, "absent-venv") };
+  await assert.rejects(extractDocument(options, source!), /管理目录与回执/);
+  await assert.rejects(runMemberTool(toolNamed(documentWorkTools(), "document_inspect"), { source: source! }, { places: options }), /管理目录与回执/);
+}
+assert.equal(await readFile(join(root, "control/private.docx"), "utf8"), "synthetic private input");
+await assert.rejects(call("write", { path: join(path, "foreign"), content: "bad" }), /只读/);
+const second = await call("bash", { command: `cat '${join(path, "output").replaceAll("'", "'\\''")}'`, input_paths: [join(path, "output")] });
+assert(second.content.some(item => item.type === "text" && item.text.includes("owned")), JSON.stringify(second));
+let registered = false;
+const files = new ResultFiles(temp, "1-synthetic", async () => { registered = true; });
+const activePath = await files.saveOutput("active.txt", Buffer.from("active sub-call result ".repeat(30)));
+const active = await call("bash", { command: `cat '${activePath}'`, input_paths: [activePath] });
+assert(active.content.some(item => item.type === "text" && item.text.includes("active sub-call result")), JSON.stringify(active));
+const denied = await call("bash", { command: `printf bad > '${activePath}'`, input_paths: [activePath] });
+assert(denied.content.some(item => item.type === "text" && /Read-only/.test(item.text)), JSON.stringify(denied));
+assert.equal(await readFile(activePath, "utf8"), "active sub-call result ".repeat(30));
+await files.saveOutput("later.txt", Buffer.from("producer remains active after the snapshot"));
+await files.saveOutputText("preserved result"); await files.release(); assert(registered);
+const values = [{ path: files.dir }];
+assert(referencedResults(temp, ["1-synthetic"], resultReferences(values)).has("1-synthetic"));
+const expired: string[] = [], receipts: unknown[] = [];
+const policy = { registered: new Set(["1-synthetic"]), protected: new Set(["1-synthetic"]),
+  expire: async (names: string[]) => { expired.push(...names); }, record: async (rows: unknown[]) => { receipts.push(...rows); } };
+assert.deepEqual(await removeResultDirectories(temp, Infinity, policy), []); assert.deepEqual(expired, []);
+policy.protected.clear(); assert.deepEqual(await removeResultDirectories(temp, Infinity, policy), ["1-synthetic"]); assert.deepEqual(expired, ["1-synthetic"]);
+const reclaimed = await configuredRootlessTasks()!.sweep(temp, Infinity, resultReferences([]));
+assert.equal(reclaimed.length, 4); assert(reclaimed.every(item => item.status === "removed"));
+assert.deepEqual(await configuredRootlessTasks()!.sweep(temp, Infinity, resultReferences([])), []);
+console.log(JSON.stringify({ bash: true, protectedWrite: true, sealedInputs: true, activeCodemodeInput: true, privateControl: true, privateDocuments: true, codemode: true, references: true, expiry: true, recorded: receipts.length }));

@@ -1,0 +1,7 @@
+{
+  "extends": "../../console/ui/tsconfig.json",
+  "compilerOptions": {
+    "types": ["bun"]
+  },
+  "include": ["*.tsx", "../../console/ui/src"]
+}

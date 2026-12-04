@@ -1,0 +1,59 @@
+// Which end each isolated tool entry asks for, against a fake backend: bash output stays for the receipt sweep,
+// and failed document_extract / document-work jobs are reclaimed at once. Run in a fresh process (mock.module).
+import assert from "node:assert/strict";
+import { access, mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { mock } from "bun:test";
+import { runMemberTool, toolNamed } from "./member-tools.ts";
+
+let next = 0, exitCode = 0;
+const records = new Map<string, { path: string; seals: string[]; reclaimed: boolean }>();
+const backend = {
+  async create(temp: string) {
+    const id = String(++next), path = join(temp, ".isolated-work", id, "work");
+    await mkdir(path, { recursive: true });
+    const record = { path, seals: [] as string[], reclaimed: false }; records.set(id, record);
+    return {
+      id,
+      path,
+      async run() { return { exitCode, output: exitCode ? "synthetic failure" : "" }; },
+      async seal(options?: { discardScratch: boolean }) { record.seals.push(options?.discardScratch ? "discard-scratch" : "keep-scratch"); },
+    };
+  },
+  async reclaim(id: string) { const record = records.get(id)!; assert.equal(record.seals.length, 1); record.reclaimed = true; },
+};
+const { finishTask } = await import("../../src/core/task-backend.ts");
+mock.module("../../src/core/task-backend.ts", () => ({ configuredRootlessTasks: () => backend, assertTaskPathAllowed: async () => {}, finishTask, ISOLATED_PYTHON: "/fixture/python" }));
+const { buildLocalTools } = await import("./native-tools.ts");
+const { documentTools } = await import("../../src/agent/document-extract.ts");
+const { documentWorkTools } = await import("../../src/agent/modules/document-work/tools.ts");
+
+assert.deepEqual(documentTools().map(tool => tool.name), ["document_extract"]);
+
+const root = process.cwd(), workspace = join(root, "workspace"), temp = join(root, "tmp"), index = join(root, "index");
+await Promise.all([workspace, temp, index].map(path => mkdir(path)));
+await writeFile(join(workspace, "source.docx"), "synthetic docx");
+const ctx = {} as never;
+const places = { workspaceDir: workspace, tempDir: temp, indexPath: join(index, "materials.md"), venvDir: join(root, "absent-venv") };
+
+// bash: kept, whatever the command's exit code.
+const tools = await buildLocalTools({ workspaceDir: workspace, tempDir: temp, phone: "synthetic", scope: { kind: "group", groupId: "synthetic" }, venvDir: join(root, "absent-venv"), materialsIndexPath: join(index, "materials.md") });
+const bash = tools.find(tool => tool.name === "bash")!;
+await bash.execute("bash", { command: "true" }, undefined, undefined, ctx);
+exitCode = 3; await bash.execute("bash", { command: "false" }, undefined, undefined, ctx).catch(() => {}); exitCode = 0;
+for (const id of ["1", "2"]) {
+  assert.deepEqual(records.get(id)!.seals, ["keep-scratch"]); assert.equal(records.get(id)!.reclaimed, false);
+  await access(records.get(id)!.path);
+}
+
+// document_extract: a failed extraction leaves no cache and reclaims its isolated container at once.
+const extract = toolNamed(documentTools(), "document_extract");
+exitCode = 1; await assert.rejects(runMemberTool(extract, { source: "source.docx" }, { places }), /文档解析失败/); exitCode = 0;
+assert.deepEqual(records.get("3")!.seals, ["keep-scratch"]); assert.equal(records.get("3")!.reclaimed, true);
+
+// A failed document job has no deliverable and is reclaimed.
+const inspect = toolNamed(documentWorkTools(), "document_inspect");
+exitCode = 1; await assert.rejects(runMemberTool(inspect, { source: "source.docx" }, { places }), /文档操作失败/); exitCode = 0;
+assert.deepEqual(records.get("4")!.seals, ["keep-scratch"]); assert.equal(records.get("4")!.reclaimed, true);
+assert.equal(records.size, 4);
+console.log("ISOLATED_FRONTDOORS_PASSED");

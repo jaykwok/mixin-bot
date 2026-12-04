@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "id": "11111111-1111-4111-8111-111111111111",
+  "root": "<ROOT0>/data",
+  "rootIdentity": "<string>",
+  "archive": "<ROOT0>/data/state/reclamation/backup/rm",
+  "recordedRoot": "<ROOT0>/data",
+  "createdAt": "<number>",
+  "before": "<number>",
+  "items": [
+    {
+      "space": "groups/group-a",
+      "user": "alice",
+      "source": "<ROOT0>/data/tmp/groups/group-a/alice/.isolated-work/<ID0>",
+      "destination": "<ROOT0>/data/state/reclamation/backup/rm/tmp-11111111-1111-4111-8111-111111111111-0",
+      "owners": {},
+      "task": "<ID0>",
+      "status": "ready",
+      "evidence": {
+        "dev": "<string>",
+        "ino": "<string>",
+        "uid": "<number>",
+        "fingerprint": "<HEX64>",
+        "bytes": 69,
+        "files": 2,
+        "newest": "<number>"
+      }
+    }
+  ],
+  "digest": "<HEX64>"
+}

@@ -1,0 +1,31 @@
+﻿__pycache__/
+.vscode/
+.venv/
+
+# AI 编码工具的本地约定文件与工作目录。这些是各人机器上的用法约定，不是项目的一部分；
+# 公开仓库里也不该出现某个人的目录结构和习惯。
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.claude/
+.pi/
+.cursor/
+.cursorrules
+.aider*
+agents/
+backup/
+tmp/
+logs/
+data/
+workspace/*
+!workspace/.gitkeep
+node_modules/
+
+# Chromium/crashpad diagnostics may be emitted beside a previewed document.
+debug.log
+
+# 开发过程文档（实施方案、升级研判、迁移记录、审查材料）只留在本地；公开的开发说明在 docs/development.md。
+/docs/dev/
+
+# 控制台运行产物和运维记录：端口、实例记录、固定运行包、部署快照，以及私有的配置草稿（含凭据）。
+/.console/

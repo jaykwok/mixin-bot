@@ -1,0 +1,315 @@
+import { expect, test } from "bun:test";
+import { existsSync, readdirSync } from "node:fs";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { acquireDeploymentLock } from "../../ops/core/deployment-lock.ts";
+import { serializeTransactionRecord, type TransactionRecord } from "../../ops/core/transaction-record.ts";
+import { checkUninstall } from "../../ops/core/uninstall.ts";
+import { checkUninstallTask } from "../../ops/core/check-plan.ts";
+import { runCore } from "../../ops/core/cli.ts";
+import { PlanStore, type PlanFacts } from "../../ops/core/plans.ts";
+import { TaskStore } from "../../ops/core/tasks.ts";
+import { codeDigest } from "../../ops/core/source-runtime.ts";
+import { CONFIGURATION_STATE_FILE } from "../../src/core/configuration-state.ts";
+import { OPS_MAINTENANCE_FILE } from "../../src/core/ops-maintenance-state.ts";
+import { opsShellFunctions } from "../helpers/ops-shell.ts";
+import { tempFixture } from "../helpers/temp.ts";
+import { transactionDirectory } from "../../ops/lib/confirmed-transaction.ts";
+
+const repo = fileURLToPath(new URL("../../", import.meta.url));
+const record: TransactionRecord = { format: "1", operation: "upgrade", snapshot: "deploy-uninstall", target_sha: "a".repeat(40),
+  original_sha: "b".repeat(40), original_branch: "main", original_workspace_root: "", target_workspace_root: "",
+  was_running: "1", bot_port: "2022", reconfigure_ai: "0" };
+const checkpoint = { version: 1, request: { id: "a".repeat(32), runtime: "d".repeat(64), command: "history-clear", label: "清空会话", intent: "conversation-write" },
+  phase: "acting", original: { identity: "c".repeat(64), state: "running", ready: true, owned: true, pending: false } };
+const finished = { protocol: "mixin-ops", version: 1, command: "history-clear", outcome: "success", exitCode: 0, wasRunning: true, finalState: "running", message: "完成" };
+
+type Setup = "clean" | "transaction" | "maintenance" | "finished-maintenance" | "configuration";
+async function project(root: string, setup: Setup) {
+  await mkdir(join(root, "data/state"), { recursive: true });
+  await mkdir(join(root, "data/config"), { recursive: true });
+  await writeFile(join(root, "data/config/marker"), "keep");
+  if (setup === "transaction") {
+    await mkdir(join(root, transactionDirectory(record.snapshot)), { recursive: true });
+    await writeFile(join(root, "data/state/upgrade-transaction"), record.snapshot + "\n");
+    await writeFile(join(root, transactionDirectory(record.snapshot), "transaction"), serializeTransactionRecord(record));
+  }
+  if (setup === "maintenance") await writeFile(join(root, OPS_MAINTENANCE_FILE), JSON.stringify({ version: 1, checkpoint }));
+  if (setup === "finished-maintenance") await writeFile(join(root, OPS_MAINTENANCE_FILE), JSON.stringify({ version: 1, checkpoint, result: finished }));
+  if (setup === "configuration") await writeFile(join(root, CONFIGURATION_STATE_FILE), JSON.stringify({ version: 1, id: "config-" + "e".repeat(32),
+    kind: "relay", phase: "ready", binding: null, rows: [{ key: "relay", before: null, after: "f".repeat(64) }] }));
+  return root;
+}
+
+test("卸载前检查在部署锁内拒绝未完成的部署/升级、运维任务和配置提交；已收尾的运维任务不挡卸载", async () => {
+  const f = await tempFixture("core-uninstall-");
+  try {
+    let n = 0;
+    const check = async (setup: Setup) => checkUninstall(await project(join(f.root, `项目 ${++n}`), setup), {});
+    for (const setup of ["clean", "finished-maintenance"] as const) {
+      expect(await check(setup)).toEqual({ protocol: "mixin-ops", version: 1, command: "uninstall", outcome: "success", exitCode: 0,
+        wasRunning: false, finalState: "unknown", message: "卸载前检查通过：没有未完成的部署、升级、运维任务或配置提交" });
+    }
+    for (const [setup, reason] of [["transaction", "有未完成的部署或升级"], ["maintenance", "有未收尾的运维任务"], ["configuration", "有未结束的配置提交"]] as const) {
+      const result = await check(setup);
+      expect(result).toMatchObject({ command: "uninstall", outcome: "refused", exitCode: 1 });
+      expect(result.message).toStartWith(reason); expect(result.message).toEndWith("卸载未开始");
+    }
+    // An unreadable record is not taken as "nothing pending".
+    const broken = await project(join(f.root, "坏记录"), "clean");
+    await writeFile(join(broken, OPS_MAINTENANCE_FILE), "{");
+    expect(await checkUninstall(broken, {})).toMatchObject({ outcome: "failed", exitCode: 1, message: expect.stringContaining("卸载未开始") });
+  } finally { await f.cleanup(); }
+});
+
+test("另一个进程持有部署锁时拒绝；Windows 只认入口点名的本项目锁", async () => {
+  const f = await tempFixture("core-uninstall-lock-");
+  try {
+    const root = await project(join(f.root, "含空格 项目"), "clean"), other = await project(join(f.root, "另一项目"), "clean");
+    const lock = acquireDeploymentLock(root), otherLock = acquireDeploymentLock(other);
+    try {
+      const busy = await checkUninstall(root, {});
+      expect(busy).toMatchObject({ outcome: "refused", exitCode: 1 }); expect(busy.message).toStartWith("部署、升级或另一个维护操作正在进行");
+      expect(await checkUninstall(root, { BOT_DEPLOY_LOCK_HELD: otherLock.path })).toMatchObject({ outcome: "refused" });
+      // The uninstalling PowerShell entry holds deploy.lock with FileShare.None and names it; Linux adopts descriptor 9 instead.
+      expect(await checkUninstall(root, { BOT_DEPLOY_LOCK_HELD: lock.path })).toMatchObject({ outcome: process.platform === "win32" ? "success" : "refused" });
+    } finally { lock.close(); otherLock.close(); }
+  } finally { await f.cleanup(); }
+});
+
+test("控制台卸载在锁内核对接单记录、执行版本和计划；终端卸载没有任务；复核拒绝即拒绝卸载", async () => {
+  const f = await tempFixture("core-uninstall-task-");
+  try {
+    const root = await project(join(f.root, "含空格 项目"), "clean");
+    for (const name of ["console", "ops", "scripts", "src"]) await mkdir(join(root, name), { recursive: true });
+    const params = { data: true, image: false };
+    const facts: PlanFacts = { project: root, platform: process.platform, identity: "fixture", head: "a".repeat(40), protocol: 1, scope: "uninstall", runState: "running" };
+    const plans = new PlanStore(join(root, ".console"), async () => ({ facts, summary: [] })), tasks = new TaskStore(join(root, ".console"));
+    const mechanism = process.platform === "win32" ? "windows-task" as const : "systemd-system" as const;
+    const task = tasks.create({ project: root, planId: (await plans.create("uninstall", params)).id, operation: "uninstall", params, mechanism }, "uninstall");
+    const stop = tasks.create({ project: root, planId: (await plans.create("stop", {})).id, operation: "stop", params: {}, mechanism }, "stop");
+    const digest = codeDigest(root), calls: string[][] = [], recorded = async (...args: [string, string, string]) => { calls.push(args); };
+    await checkUninstallTask(root, root, {}, async () => { throw new Error("a terminal uninstall has no task"); });
+    await expect(checkUninstallTask(root, root, { MIXIN_OPS_CONSOLE: "1" }, recorded)).rejects.toThrow("缺少接单记录");
+    await expect(checkUninstallTask(root, root, { MIXIN_OPS_TASK_ID: task.id, MIXIN_OPS_EXPECT_CODE: "0".repeat(64) }, recorded)).rejects.toThrow("执行版本不符");
+    await expect(checkUninstallTask(root, root, { MIXIN_OPS_TASK_ID: stop.id, MIXIN_OPS_EXPECT_CODE: digest }, recorded)).rejects.toThrow("不符");
+    expect(calls).toEqual([]);
+    await checkUninstallTask(root, root, { MIXIN_OPS_TASK_ID: task.id, MIXIN_OPS_EXPECT_CODE: digest }, recorded);
+    expect(calls).toEqual([[root, task.id, digest]]);
+    // Through the core entry: a plan that no longer holds is a refusal, reported before the entry removes anything.
+    const env = { MIXIN_OPS_CONSOLE: "1", MIXIN_OPS_TASK_ID: task.id, MIXIN_OPS_EXPECT_CODE: digest };
+    const { result } = await runCore(["uninstall-check", "--project", root], { source: root, env, checkPlan: async () => { throw new Error("计划已变化，请重新预览"); } });
+    expect(result).toMatchObject({ command: "uninstall", outcome: "refused", exitCode: 1, message: "计划已变化，请重新预览" });
+    expect((await runCore(["uninstall-check", "--project", root], { source: root, env, checkPlan: async () => {} })).result).toMatchObject({ outcome: "success", exitCode: 0 });
+  } finally { await f.cleanup(); }
+});
+
+const gitBash = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : Bun.which("bash");
+const posix = (value: string) => process.platform === "win32" ? value.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, drive: string) => "/" + drive.toLowerCase()) : value;
+// The Linux entry's functions need GNU coreutils (realpath -m).
+for (const platform of ["windows", "linux"] as const) test.skipIf(platform === "windows" ? process.platform !== "win32" : !gitBash || !existsSync(gitBash))(
+  `${platform} 控制台卸载不提问：按确认的选择执行并写结构化结果；锁被占用或卸载前检查未通过时为拒绝，什么都不做`, async () => {
+    const f = await tempFixture("core-uninstall-console-");
+    try {
+      const events = join(f.root, "events.txt"), output = join(f.root, "result.json");
+      let argv: string[];
+      if (platform === "windows") {
+        const driver = join(f.root, "uninstall.ts");
+        const entryUrl = new URL("../../ops/core/windows-entry.ts", import.meta.url).href;
+        await writeFile(driver, [
+          `import { appendFileSync, existsSync, writeFileSync } from "node:fs";`,
+          `import { dispatchWindowsOps } from ${JSON.stringify(entryUrl)};`,
+          `const project = process.argv[2]!;`,
+          `const events = process.env.FIXTURE_EVENTS!;`,
+          `const event = (text: string) => appendFileSync(events, text + "\\n", "utf8");`,
+          `process.exitCode = await dispatchWindowsOps({ Command: "uninstall" }, ["Command", "RequestBase64"], process.env, {`,
+          `  project,`,
+          `  source: ${JSON.stringify(repo)},`,
+          `  isAdmin: () => true,`,
+          `  finalRunState: async () => existsSync(events + ".stopped") ? "stopped" : "running",`,
+          `  inspectScheduledTask: async () => process.env.FIXTURE_FOREIGN ? { state: "Ready", singleAction: true, workingDirectory: "C:\\\\elsewhere" } : null,`,
+          `  stopBot: async () => { event("stop"); writeFileSync(events + ".stopped", ""); return true; },`,
+          `  getBotPids: async () => [],`,
+          `  invokeCore: async (coreArgs) => {`,
+          `    event("core " + coreArgs.join(" "));`,
+          `    if (process.env.FIXTURE_CORE_REFUSES) { process.stderr.write("有未完成的部署或升级；卸载未开始\\n"); return 1; }`,
+          `    return 0;`,
+          `  },`,
+          `});`,
+        ].join("\n"));
+        argv = [process.execPath, "--no-env-file", driver];
+      } else {
+        const driver = join(f.root, "uninstall.sh");
+        await writeFile(driver, [
+          "set -uo pipefail", 'PROJECT_DIR="$1"; CONTAINER=mixin-bot; ROLLBACK_CONTAINER=mixin-bot-rollback; DEPLOYED_WORKSPACE_ROOT=""; OPS_COMMAND=uninstall',
+          `. '${posix(join(repo, "scripts/lib/lifecycle.sh"))}'`,
+          'P() { printf "%s\\n" "$1" >&2; }; OK() { printf "%s\\n" "$1" >&2; }; WA() { printf "%s\\n" "$1" >&2; }; ER() { printf "%s\\n" "$1" >&2; }',
+          'event() { printf "%s\\n" "$*" >> "$FIXTURE_EVENTS"; }',
+          'has_container() { [ ! -e "$FIXTURE_EVENTS.stopped" ]; }; has_rollback_container() { return 1; }',
+          'docker() { if [ "$1" = container ]; then if [ -n "${FIXTURE_FOREIGN:-}" ]; then echo /srv/elsewhere/data; else echo "$PROJECT_DIR/data"; fi; return 0; fi; event "docker $*"; [ "$1" != rm ] || : > "$FIXTURE_EVENTS.stopped"; }',
+          'final_run_state() { if [ -e "$FIXTURE_EVENTS.stopped" ]; then echo stopped; else echo running; fi; }',
+          'ask_yes_no() { echo "unexpected question: $1" >&2; exit 97; }',
+          'acquire_deploy_lock() { DEPLOY_LOCK_REFUSAL=""; [ -z "${FIXTURE_LOCK_BUSY:-}" ] || { DEPLOY_LOCK_REFUSAL="部署、升级或另一个维护操作正在进行；未执行操作"; return 1; }; }',
+          'ops_core() { event "core $*"; [ -z "${FIXTURE_CORE_REFUSES:-}" ] || { echo "有未完成的部署或升级；卸载未开始" >&2; return 1; }; }',
+          await opsShellFunctions("uninstall_choice", "uninstall", "container_owned", "finish_uninstall_command", "uninstall_command", "ops_result", "json_escape"),
+          "uninstall_command",
+        ].join("\n") + "\n");
+        argv = [gitBash!, "--noprofile", "--norc", posix(driver)];
+      }
+      const run = async (root: string, choices: { data: boolean; image: boolean }, fixture: Record<string, string> = {}) => {
+        await writeFile(events, ""); await rm(events + ".stopped", { force: true }); await rm(output, { force: true });
+        const child = Bun.spawn([...argv, platform === "linux" ? posix(root) : root], { cwd: f.root, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true,
+          env: { ...process.env, MIXIN_OPS_CONSOLE: "1", MIXIN_OPS_UNINSTALL_DATA: choices.data ? "1" : "0", MIXIN_OPS_UNINSTALL_IMAGE: choices.image ? "1" : "0",
+            MIXIN_OPS_RESULT_FILE: platform === "linux" ? posix(output) : output, FIXTURE_EVENTS: platform === "linux" ? posix(events) : events,
+            FIXTURE_LOCK_BUSY: "", FIXTURE_CORE_REFUSES: "", FIXTURE_FOREIGN: "", ...fixture } });
+        const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+        return { code, err: out + err, events: (await Bun.file(events).text()).trim().split(/\r?\n/).filter(Boolean),
+          result: existsSync(output) ? JSON.parse(await Bun.file(output).text()) : null };
+      };
+      const stopped = platform === "windows" ? ["core uninstall-check", "stop"] : ["core uninstall-check", "docker stop mixin-bot", "docker rm mixin-bot"];
+      // Data archived; on Linux the image too.
+      const archived = await project(join(f.root, "归档 数据"), "clean");
+      let value = await run(archived, { data: true, image: platform === "linux" });
+      expect(value.code, value.err).toBe(0);
+      expect(value.err).not.toContain("unexpected question");
+      expect(value.events).toEqual([...stopped, ...platform === "linux" ? ["docker image inspect mixin-bot:previous", "docker rmi mixin-bot:previous", "docker rmi mixin-bot"] : []]);
+      expect(existsSync(join(archived, "data"))).toBe(false);
+      expect(value.result).toEqual({ protocol: "mixin-ops", version: 1, command: "uninstall", outcome: "success", wasRunning: true, finalState: "stopped", exitCode: 0, message: "卸载完成" });
+      // Data kept: the service goes, data/ stays for a later redeployment.
+      const kept = await project(join(f.root, "保留 数据"), "clean");
+      value = await run(kept, { data: false, image: false });
+      expect(value.code, value.err).toBe(0); expect(value.events).toEqual(stopped);
+      expect(existsSync(join(kept, "data/config/marker"))).toBe(true);
+      expect(value.result).toMatchObject({ outcome: "success", finalState: "stopped" });
+      // Refusals: nothing stopped, nothing moved, reported as refused. A same-named service of another directory is not this one's to remove.
+      for (const [fixture, message] of [[{ FIXTURE_CORE_REFUSES: "1" }, "卸载前检查未通过"], [{ FIXTURE_LOCK_BUSY: "1" }, "部署、升级或另一个维护操作正在进行"],
+        [{ FIXTURE_FOREIGN: "1" }, "属于另一个目录的部署"]] as const) {
+        if (platform === "windows" && "FIXTURE_LOCK_BUSY" in fixture) continue;
+        value = await run(kept, { data: true, image: false }, fixture);
+        expect(value.code).toBe(1);
+        expect(value.events).toEqual("FIXTURE_LOCK_BUSY" in fixture ? [] : ["core uninstall-check"]);
+        expect(existsSync(join(kept, "data/config/marker"))).toBe(true);
+        expect(value.result).toMatchObject({ command: "uninstall", outcome: "refused", wasRunning: true, finalState: "running", exitCode: 1, message: expect.stringContaining(message) });
+      }
+      if (platform === "windows") {
+        // The entry's own lock: another holder refuses before the core runs.
+        const lock = acquireDeploymentLock(kept);
+        try {
+          value = await run(kept, { data: true, image: false });
+          expect(value.code).toBe(1); expect(value.events).toEqual([]);
+          expect(value.result).toMatchObject({ outcome: "refused", finalState: "running", message: expect.stringContaining("部署、升级或另一个维护操作正在进行") });
+        } finally { lock.close(); }
+      }
+    } finally { await f.cleanup(); }
+  }, 60_000);
+
+test.skipIf(process.platform !== "win32")("真实 Windows 卸载持锁运行核心检查：拒绝时不停机不归档，通过后释放锁再归档 data/", async () => {
+  const f = await tempFixture("core-uninstall-windows-");
+  try {
+    const driver = join(f.root, "uninstall.ts");
+    const entryUrl = new URL("../../ops/core/windows-entry.ts", import.meta.url).href;
+    const lockUrl = new URL("../../ops/core/deployment-lock.ts", import.meta.url).href;
+    await writeFile(driver, [
+      `import { existsSync } from "node:fs";`,
+      `import { join } from "node:path";`,
+      `import { dispatchWindowsOps } from ${JSON.stringify(entryUrl)};`,
+      `import { acquireDeploymentLock } from ${JSON.stringify(lockUrl)};`,
+      `const [project, archive] = process.argv.slice(2);`,
+      `const code = await dispatchWindowsOps({ Command: "uninstall" }, ["Command"], process.env, {`,
+      `  project: project!,`,
+      `  source: ${JSON.stringify(repo)},`,
+      `  stdout: text => { process.stderr.write(text); },`,
+      `  stderr: text => { process.stderr.write(text); },`,
+      `  isAdmin: () => true,`,
+      `  findBun: async () => process.execPath,`,
+      `  inspectScheduledTask: async () => null,`,
+      `  stopBot: async () => { console.log("STOP"); return true; },`,
+      `  getBotPids: async () => [],`,
+      `  askYesNo: () => archive === "y",`,
+      `  spawnAttached: async (argv, opts) => {`,
+      `    const child = Bun.spawn(argv, { cwd: opts.cwd, env: opts.env, stdin: "ignore", stdout: "inherit", stderr: "inherit", windowsHide: true });`,
+      `    return await child.exited;`,
+      `  },`,
+      `});`,
+      `console.log("HELD=" + (process.env.BOT_DEPLOY_LOCK_HELD ?? ""));`,
+      `if (existsSync(join(project!, "data", "state"))) {`,
+      `  const again = acquireDeploymentLock(project!);`,
+      `  again.close();`,
+      `  console.log("RELEASED");`,
+      `}`,
+      `process.exitCode = code;`,
+    ].join("\n"));
+    const run = async (root: string, archive: "y" | "n") => {
+      const child = Bun.spawn([process.execPath, "--no-env-file", driver, root, archive], {
+        cwd: f.root, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, env: { ...process.env, BOT_DEPLOY_LOCK_HELD: "", MIXIN_OPS_BUN: "" } });
+      const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      return { code, out: out.trim().split(/\r?\n/), err };
+    };
+    // Kept data: the core passed while the entry held the lock (FileShare.None) and named it; the handle is released afterwards.
+    const passed = "卸载前检查通过：没有未完成的部署、升级、运维任务或配置提交";
+    const kept = await project(join(f.root, "保留 数据"), "clean");
+    let value = await run(kept, "n");
+    expect(value.code, value.err).toBe(0); expect(value.out).toEqual([passed, "STOP", "HELD=", "RELEASED"]);
+    expect(existsSync(join(kept, "data/config/marker"))).toBe(true);
+    // Archived data: the lock is released before data\ moves (the lock file lives in data\state).
+    const archived = await project(join(f.root, "归档 数据"), "clean");
+    value = await run(archived, "y");
+    expect(value.code, value.err).toBe(0); expect(value.out).toEqual([passed, "STOP", "HELD="]);
+    expect(existsSync(join(archived, "data"))).toBe(false);
+    expect(readdirSync(join(archived, "backup/rm")).filter(name => name.endsWith("-data"))).toHaveLength(1);
+    // Refusals stop before the bot is stopped or anything moves.
+    const pending = await project(join(f.root, "未完成 升级"), "transaction");
+    value = await run(pending, "y");
+    expect(value.code).toBe(1); expect(value.out).toEqual(["HELD=", "RELEASED"]);
+    expect(value.err).toContain("有未完成的部署或升级"); expect(value.err).toContain("卸载未开始（原因见上方）");
+    expect(existsSync(join(pending, "data/config/marker"))).toBe(true);
+    const busy = await project(join(f.root, "锁被占用"), "clean"), lock = acquireDeploymentLock(busy);
+    try {
+      value = await run(busy, "y");
+      expect(value.code).toBe(1); expect(value.out).toEqual(["HELD="]);
+      expect(value.err).toContain("部署、升级或另一个维护操作正在进行；卸载未开始");
+      expect(existsSync(join(busy, "data/config/marker"))).toBe(true);
+    } finally { lock.close(); }
+  } finally { await f.cleanup(); }
+}, 60_000);
+
+test.skipIf(process.platform !== "linux")("真实 Shell 卸载经 fd 9 持锁运行核心检查：拒绝时不动容器和数据，通过后才停容器", async () => {
+  const f = await tempFixture("core-uninstall-shell-");
+  try {
+    const driver = join(f.root, "uninstall.sh"), events = join(f.root, "events.txt");
+    await writeFile(driver, [
+      "set -uo pipefail", 'PROJECT_DIR="$1"; OPS_SOURCE_DIR="$2"; CONTAINER=mixin-bot; ROLLBACK_CONTAINER=mixin-bot-rollback; DEPLOYED_WORKSPACE_ROOT=""',
+      `. ${JSON.stringify(join(repo, "scripts/lib/common.sh"))}`, `. ${JSON.stringify(join(repo, "scripts/lib/ops-runtime.sh"))}`,
+      'P() { printf "%s\\n" "$1" >&2; }; OK() { printf "%s\\n" "$1" >&2; }; WA() { printf "%s\\n" "$1" >&2; }; ER() { printf "%s\\n" "$1" >&2; }',
+      'has_container() { return 0; }; has_rollback_container() { return 1; }',
+      'docker() { if [ "$1" = container ]; then echo "$PROJECT_DIR/data"; return 0; fi; printf "docker %s\\n" "$*" >> "$FIXTURE_EVENTS"; }',
+      'ask_yes_no() { case "$1" in *镜像*) return 1 ;; *) [ "$FIXTURE_ARCHIVE" = y ] ;; esac; }',
+      await opsShellFunctions("uninstall_choice", "uninstall", "container_owned"),
+      "uninstall",
+    ].join("\n") + "\n");
+    const run = async (root: string, archive: "y" | "n") => {
+      await writeFile(events, "");
+      const child = Bun.spawn(["bash", "--noprofile", "--norc", driver, root, repo], { cwd: f.root, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+        env: { ...process.env, MIXIN_OPS_BUN: process.execPath, MIXIN_OPS_TASK_ID: "", BOT_DEPLOY_LOCK_HELD: "", FIXTURE_EVENTS: events, FIXTURE_ARCHIVE: archive } });
+      const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      return { code, out, err, events: (await Bun.file(events).text()).trim() };
+    };
+    const archived = await project(join(f.root, "归档 数据"), "clean");
+    let value = await run(archived, "y");
+    expect(value.code, value.err).toBe(0); expect(value.events).toBe("docker stop mixin-bot\ndocker rm mixin-bot");
+    expect(value.out).toContain("卸载前检查通过"); expect(existsSync(join(archived, "data"))).toBe(false);
+    const pending = await project(join(f.root, "未完成 升级"), "transaction");
+    value = await run(pending, "y");
+    expect(value.code).toBe(1); expect(value.events).toBe("");
+    expect(value.err).toContain("有未完成的部署或升级"); expect(value.err).toContain("卸载未开始（原因见上方）");
+    expect(existsSync(join(pending, "data/config/marker"))).toBe(true);
+    const busy = await project(join(f.root, "锁被占用"), "clean"), lock = acquireDeploymentLock(busy);
+    try {
+      value = await run(busy, "y");
+      expect(value.code).toBe(1); expect(value.events).toBe("");
+      expect(value.err).toContain("部署、升级或另一个维护操作正在进行；卸载未开始");
+      expect(existsSync(join(busy, "data/config/marker"))).toBe(true);
+    } finally { lock.close(); }
+  } finally { await f.cleanup(); }
+}, 60_000);

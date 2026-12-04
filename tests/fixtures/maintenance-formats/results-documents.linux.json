@@ -1,0 +1,27 @@
+{
+  "results": {
+    "calls": {
+      "1-a": {
+        "phone": "alice",
+        "createdAt": "<number>",
+        "expiryRequestedAt": "<number>",
+        "expiredAt": "<number>"
+      },
+      "2-b": {
+        "phone": "alice",
+        "createdAt": "<number>",
+        "expiryRequestedAt": "<number>",
+        "reclamation": {
+          "status": "deferred",
+          "reason": "task-owner-live",
+          "attemptedAt": "<number>",
+          "nextAttemptAt": "<number>"
+        }
+      },
+      "3-c": {
+        "phone": "alice",
+        "createdAt": "<number>"
+      }
+    }
+  }
+}

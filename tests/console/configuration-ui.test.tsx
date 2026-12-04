@@ -1,0 +1,310 @@
+/** @jsxImportSource preact */
+import { afterAll, expect, test } from "bun:test";
+import { GlobalRegistrator } from "../helpers/dom.tsx";
+const registered = !GlobalRegistrator.isRegistered;
+if (registered) GlobalRegistrator.register({ url: "http://127.0.0.1:10001/" });
+const { render } = await import("preact");
+const { act } = await import("preact/test-utils");
+const { ConfigurationForm, ConfigurationRecovery } = await import("../../console/ui/src/configuration.tsx");
+afterAll(async () => { if (registered) await GlobalRegistrator.unregister(); });
+const until = async (check: () => boolean) => { const end = Date.now() + 3000; while (!check() && Date.now() < end) await Bun.sleep(10); expect(check()).toBe(true); };
+const button = (root: Element, text: string) => [...root.querySelectorAll("button")].find(value => value.textContent === text)!;
+const options = (root: Element) => [...root.querySelectorAll('[role="option"]')] as HTMLElement[];
+
+test("内置与自定义模型都有全局上下文、最大输出和思考强度，修改后提交原值且可清空限制", async () => {
+  const previous = globalThis.fetch, root = document.createElement("div"); document.body.append(root);
+  try {
+    for (const custom of [false, true]) {
+      const calls: any[] = [];
+      const form = { kind: "models", provider: "fixture", model: "m1", thinking: "high", providers: [{ id: "fixture", custom, hasKey: true, api: "openai-completions", baseUrl: "https://fixture.invalid/v1",
+        models: custom ? [{ id: "m1", contextWindow: 128000, maxTokens: 8000 }, { id: "m2", contextWindow: 32000, maxTokens: 1000 }] : [],
+        overrides: custom ? [] : [{ id: "m1", contextWindow: 128000, maxTokens: 8000 }, { id: "m2", contextWindow: 32000, maxTokens: 1000 }] }] };
+      globalThis.fetch = (async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/catalog")) return Response.json({ providers: [{ id: "fixture" }], apis: ["openai-completions"], models: [] });
+        if (url.endsWith("/edit")) calls.push(JSON.parse(String(init?.body)).patch);
+        return Response.json({ id: "config-global", revision: 0, validated: url.endsWith("/check"), summary: [], form });
+      }) as typeof fetch;
+      await act(() => render(<ConfigurationForm kind="models" />, root)); button(root, "编辑配置").click();
+      const context = () => root.querySelector<HTMLInputElement>('[aria-label="全局上下文上限（token）"]')!;
+      await until(() => !!context() && !root.querySelector("fieldset")!.disabled);
+      expect(context().value).toBe("128000");
+      const output = root.querySelector<HTMLInputElement>('[aria-label="全局最大输出（token）"]')!, thinking = root.querySelector<HTMLSelectElement>('[aria-label="全局思考强度"]')!;
+      expect(thinking.value).toBe("high");
+      const selected = root.querySelector<HTMLInputElement>(`[aria-label="${custom ? "模型 ID" : "模型"}"]`)!;
+      await act(() => { selected.value = "m2"; selected.dispatchEvent(new Event("input", { bubbles: true })); });
+      expect(context().value).toBe("32000"); expect(output.value).toBe("1000");
+      await act(() => { selected.value = "m1"; selected.dispatchEvent(new Event("input", { bubbles: true })); });
+      expect(context().value).toBe("128000"); expect(output.value).toBe("8000");
+      await act(() => { context().value = "64000"; context().dispatchEvent(new Event("input", { bubbles: true })); });
+      await act(() => { output.value = ""; output.dispatchEvent(new Event("input", { bubbles: true })); });
+      await act(() => { thinking.value = "max"; thinking.dispatchEvent(new Event("change", { bubbles: true })); });
+      button(root, "保存草稿并校验").click(); await until(() => calls.length === 1);
+      expect(calls[0].modelLimits).toEqual({ contextWindow: 64000 }); expect(calls[0].thinking).toBe("max");
+      await until(() => !!button(root, "预览应用配置"));
+      await act(() => render(null, root));
+    }
+  } finally { await act(() => render(null, root)); root.remove(); globalThis.fetch = previous; }
+});
+
+test("自定义服务商只手填且不会切回内置；换密钥后重新读取，旧请求迟到不覆盖新列表", async () => {
+  const previous = globalThis.fetch, root = document.createElement("div"); document.body.append(root);
+  const pending = Promise.withResolvers<Response>(), calls: any[] = [];
+  const form = { kind: "models", provider: "openai", model: "", providers: [], catalogModels: [] };
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (url.endsWith("/catalog")) return Response.json({ providers: [{ id: "openai", name: "OpenAI" }, { id: "deepseek", name: "DeepSeek" }],
+      apis: ["openai-completions"], listable: ["openai-completions"], models: [] });
+    if (url.endsWith("/models")) { calls.push(body); return calls.length === 1 ? pending.promise : Response.json({ models: [{ id: "new-key-model" }] }); }
+    return Response.json({ id: "config-auto", revision: 0, validated: false, summary: [], form });
+  }) as typeof fetch;
+  const field = (name: string) => root.querySelector<HTMLInputElement>(`[aria-label="${name}"]`)!;
+  const type = async (input: HTMLInputElement, value: string) => act(() => { input.value = value; input.dispatchEvent(new Event("input", { bubbles: true })); });
+  try {
+    await act(() => render(<ConfigurationForm kind="models" />, root)); button(root, "编辑配置").click();
+    await until(() => !!field("服务商 ID") && !root.querySelector("fieldset")!.disabled);
+    expect(field("服务商 ID").getAttribute("role")).toBe("combobox");
+    field("服务商 ID").dispatchEvent(new FocusEvent("focus")); await until(() => options(root).length === 2);
+    await type(field("服务商 ID"), "deep"); await until(() => options(root).length === 1);
+    options(root)[0]!.click(); await until(() => field("服务商 ID").value === "deepseek");
+    await act(() => root.querySelector<HTMLButtonElement>('[data-value="custom"]')!.click());
+    expect(field("服务商 ID").getAttribute("role")).toBeNull(); expect(field("服务商 ID").hasAttribute("list")).toBe(false);
+    await type(field("服务商 ID"), "my-gateway");
+    expect(root.querySelector('[data-value="custom"]')!.getAttribute("aria-checked")).toBe("true");
+    const endpoint = root.querySelector<HTMLInputElement>('[placeholder="服务商的 API 地址，以 https 或 http 开头"]')!;
+    await type(endpoint, "https://gateway.test/v1");
+    field("模型 ID").dispatchEvent(new FocusEvent("focus")); expect(calls).toHaveLength(0);
+    await type(field("模型 API 密钥"), "first-private-key");
+    field("模型 ID").dispatchEvent(new FocusEvent("focus")); await until(() => calls.length === 1);
+    expect(button(root, "保存草稿并校验").disabled).toBe(true);
+    await type(field("模型 API 密钥"), "second-private-key");
+    field("模型 ID").dispatchEvent(new FocusEvent("focus")); await until(() => calls.length === 2 && root.textContent!.includes("new-key-model"));
+    pending.resolve(Response.json({ models: [{ id: "stale-model" }] })); await act(async () => { await pending.promise; });
+    expect(root.textContent).not.toContain("stale-model"); expect(root.textContent).toContain("new-key-model");
+    expect(calls.map(value => value.patch.key.value)).toEqual(["first-private-key", "second-private-key"]);
+    expect(calls.every(value => value.patch.mode === "custom" && value.patch.provider === "my-gateway")).toBe(true);
+  } finally { pending.resolve(Response.json({ models: [] })); await act(() => render(null, root)); root.remove(); globalThis.fetch = previous; }
+});
+
+test("外链上限以 MB 显示、编辑和提交，保存后不换算成字节", async () => {
+  const previous = globalThis.fetch, root = document.createElement("div"); document.body.append(root);
+  let saved: Record<string, unknown> | undefined;
+  const draft = { id: "config-mb", revision: 0, validated: false, summary: [], expiresAt: Date.now() + 60000,
+    form: { kind: "relay", enabled: true, maxMB: 2048, expireHours: 2, cleanupGraceMinutes: 30 } };
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    if (String(url).endsWith("/open")) return Response.json(draft);
+    if (String(url).endsWith("/edit")) {
+      saved = JSON.parse(String(init?.body)).patch;
+      return Response.json({ ...draft, revision: 1, form: { ...draft.form, maxMB: saved!.maxMB } });
+    }
+    if (String(url).endsWith("/check")) return Response.json({ ...draft, revision: 1, validated: true });
+    return Response.json({});
+  }) as typeof fetch;
+  try {
+    render(<ConfigurationForm kind="relay" />, root); button(root, "编辑配置").click();
+    await until(() => !!root.querySelector('[aria-label="文件上限（MB）"]'));
+    const input = root.querySelector<HTMLInputElement>('[aria-label="文件上限（MB）"]')!;
+    expect(input.value).toBe("2048"); input.value = "30.5"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10); button(root, "保存草稿并校验").click(); await until(() => !!button(root, "预览应用配置"));
+    expect(saved?.maxMB).toBe(30.5); expect(saved).not.toHaveProperty("maxBytes");
+    expect(root.querySelector<HTMLInputElement>('[aria-label="文件上限（MB）"]')!.value).toBe("30.5");
+    button(root, "取消草稿").click(); await until(() => !root.querySelector("fieldset"));
+  } finally { await act(() => render(null, root)); root.remove(); globalThis.fetch = previous; }
+});
+
+test("配置恢复先收尾宿主维护，发布前中断也可见；运行参数显示正确名称，状态读取失败隐藏动作", async () => {
+  const previous = globalThis.fetch, root = document.createElement("div"); document.body.append(root);
+  const calls: any[] = []; let state: unknown, broken = false;
+  globalThis.fetch = (async (url: string, options?: RequestInit) => {
+    if (String(url).endsWith("/state")) return broken ? Response.json({ message: "状态不可读取" }, { status: 409 }) : Response.json(state);
+    calls.push(JSON.parse(String(options?.body)));
+    return Response.json({ id: "plan-test", summary: ["恢复"], expiresAt: Date.now() + 60000 });
+  }) as typeof fetch;
+  try {
+    const transaction = { id: "config-test", phase: "ready", kind: "runtime" };
+    for (const current of [null, transaction]) {
+      render(null, root); calls.length = 0; state = { transaction: current, maintenancePending: true };
+      render(<ConfigurationRecovery />, root); await until(() => !!button(root, "预览恢复中断的维护"));
+      expect(button(root, "预览恢复原配置")).toBeUndefined();
+      if (current) expect(root.textContent).toContain("高级运行参数");
+      button(root, "预览恢复中断的维护").click(); await until(() => !!root.querySelector('[role="dialog"]'));
+      expect(calls).toEqual([{ operation: "maintenance-recover", params: {} }]);
+    }
+    render(null, root); state = { transaction, maintenancePending: false }; calls.length = 0;
+    render(<ConfigurationRecovery />, root); await until(() => !!button(root, "预览恢复原配置"));
+    expect(root.textContent).toContain("高级运行参数");
+    button(root, "预览恢复原配置").click(); await until(() => !!root.querySelector('[role="dialog"]'));
+    expect(calls).toEqual([{ operation: "configuration-restore", params: { draft: "config-test" } }]);
+    button(root, "返回").click(); broken = true; button(root, "检查配置事务").click();
+    await until(() => !!root.querySelector('[role="alert"]'));
+    expect(button(root, "预览恢复原配置")).toBeUndefined();
+    expect(button(root, "预览恢复中断的维护")).toBeUndefined();
+  } finally { await act(() => render(null, root)); root.remove(); globalThis.fetch = previous; }
+});
+
+test("配置表单只提交草稿编号供预览；凭据保持/替换明确，校验成功后清空新密码，取消不调用应用", async () => {
+  const previous = globalThis.fetch, root = document.createElement("div"); document.body.append(root);
+  const calls: { path: string; body: any }[] = [], draft = { id: "config-test", revision: 0, validated: false, summary: [], expiresAt: Date.now() + 60000,
+    form: { kind: "app", appId: "fixture", environment: "staging", hasSecret: true, bound: true } };
+  globalThis.fetch = (async (url: string, options?: RequestInit) => {
+    const path = String(url), body = options?.body ? JSON.parse(String(options.body)) : undefined; calls.push({ path, body });
+    if (path.endsWith("/open")) return Response.json(draft);
+    if (path.endsWith("/edit")) return Response.json({ ...draft, revision: 1 });
+    if (path.endsWith("/check")) return Response.json({ ...draft, revision: 1, validated: true, summary: ["已校验，未联网"] });
+    if (path === "/api/plans") return Response.json({ id: "plan-test", summary: ["应用配置"], expiresAt: Date.now() + 60000 });
+    return Response.json({});
+  }) as typeof fetch;
+  try {
+    render(<ConfigurationForm kind="app" />, root); button(root, "编辑配置").click(); await until(() => !!root.querySelector("select"));
+    expect(root.querySelector('input[type="password"]')).toBeNull(); expect((root.querySelector("select") as HTMLSelectElement).value).toBe("staging");
+    const mode = root.querySelector('[aria-label="应用密钥处理方式"]') as HTMLSelectElement;
+    mode.value = "set"; mode.dispatchEvent(new Event("change", { bubbles: true })); await until(() => !!root.querySelector('input[type="password"]'));
+    const input = root.querySelector('input[type="password"]') as HTMLInputElement; input.value = "new-fixture-secret"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    await Bun.sleep(10); button(root, "保存草稿并校验").click(); await until(() => !!button(root, "预览应用配置"));
+    expect(root.querySelector('input[type="password"]')).toBeNull();
+    expect(calls.find(value => value.path.endsWith("/edit"))?.body.patch.secret).toEqual({ mode: "set", value: "new-fixture-secret" });
+    expect(calls.find(value => value.path.endsWith("/check"))?.body).toMatchObject({ network: false, refresh: false, revision: 1 });
+    button(root, "预览应用配置").click(); await until(() => !!root.querySelector('[role="dialog"]'));
+    expect(calls.find(value => value.path === "/api/plans")?.body).toEqual({ operation: "configuration-apply", params: { draft: "config-test" } });
+    button(root, "返回").click(); button(root, "取消草稿").click(); await until(() => !root.querySelector("fieldset"));
+    expect(calls.some(value => value.path === "/api/tasks")).toBe(false); expect(calls.some(value => value.path.endsWith("/discard"))).toBe(true);
+  } finally { await act(() => render(null, root)); root.remove(); globalThis.fetch = previous; }
+});
+
+test("没有已设置的密钥时只能填写新值；草稿收下密钥后才可以保留", async () => {
+  const previous = globalThis.fetch, root = document.createElement("div"); document.body.append(root);
+  const form = (hasSecret: boolean) => ({ id: "config-test", revision: hasSecret ? 1 : 0, validated: false, summary: [], expiresAt: Date.now() + 60000,
+    form: { kind: "app", appId: "", environment: "production", hasSecret } });
+  globalThis.fetch = (async (url: string) => {
+    const path = String(url);
+    if (path.endsWith("/open")) return Response.json(form(false));
+    if (path.endsWith("/edit")) return Response.json(form(true));
+    if (path.endsWith("/check")) return Response.json({ ...form(true), validated: true, summary: ["应用：fixture"] });
+    return Response.json({});
+  }) as typeof fetch;
+  const modes = () => [...(root.querySelector('[aria-label="应用密钥处理方式"]') as HTMLSelectElement).options].map(option => option.value);
+  try {
+    render(<ConfigurationForm kind="app" />, root); button(root, "编辑配置").click(); await until(() => !!root.querySelector('input[type="password"]'));
+    expect(modes()).toEqual(["set"]);
+    expect(root.textContent).not.toContain("原值不回显");
+    const input = root.querySelector('input[type="password"]') as HTMLInputElement;
+    await act(() => { input.value = "first-secret"; input.dispatchEvent(new Event("input", { bubbles: true })); });
+    button(root, "保存草稿并校验").click(); await until(() => !!button(root, "预览应用配置"));
+    expect(modes()).toEqual(["keep", "set"]);
+  } finally { await act(() => render(null, root)); root.remove(); globalThis.fetch = previous; }
+});
+
+test("取消后迟到的配置校验不会重新显示可应用草稿；恢复入口区分回滚和已提交收尾", async () => {
+  const previous = globalThis.fetch, root = document.createElement("div"); document.body.append(root); let resolveCheck: (response: Response) => void = () => {};
+  let markCheckStarted!: () => void;
+  const checkStarted = new Promise<void>(resolve => { markCheckStarted = resolve; });
+  const draft = { id: "config-test", revision: 1, validated: false, summary: [], form: { kind: "relay", enabled: false } };
+  globalThis.fetch = (async (url: string) => {
+    if (String(url).endsWith("/check")) { markCheckStarted(); return await new Promise(resolve => { resolveCheck = resolve; }); }
+    if (String(url).endsWith("/state")) return Response.json({ transaction: { id: "config-test", phase: "committed", kind: "relay" } });
+    return Response.json(draft);
+  }) as typeof fetch;
+  try {
+    render(<ConfigurationForm kind="relay" />, root); button(root, "编辑配置").click(); await until(() => !!button(root, "保存草稿并校验"));
+    button(root, "保存草稿并校验").click(); await checkStarted; button(root, "取消草稿").click();
+    await act(async () => { resolveCheck(Response.json({ ...draft, validated: true })); await Promise.resolve(); });
+    expect(button(root, "预览应用配置")).toBeUndefined();
+    render(<ConfigurationRecovery />, root); await until(() => !!button(root, "预览完成配置收尾"));
+    expect(button(root, "预览恢复原配置")).toBeUndefined();
+  } finally { await act(() => render(null, root)); root.remove(); globalThis.fetch = previous; }
+});
+
+test("内置模型打开时自动刷新，已有目录可先选择；外链停用保留凭据不发送新秘密", async () => {
+  const previous = globalThis.fetch, root = document.createElement("div"); document.body.append(root);
+  const calls: { path: string; body: any }[] = []; let kind = "models";
+  const form = () => kind === "models" ? { kind, provider: "openrouter", model: "builtin", thinking: "off", providers: [{ id: "openrouter", hasKey: true, models: [] }],
+    catalogModels: [{ provider: "openrouter", id: "cached", name: "缓存模型", contextWindow: 64000, maxTokens: 8000 }] }
+    : { kind, enabled: true, endpoint: "https://example.test", region: "test", bucket: "fixture", prefix: "", hasSecret: true, hasAccessKey: true, hasToken: true,
+      maxMB: 1000, expireHours: 1, cleanupGraceMinutes: 30 };
+  globalThis.fetch = (async (url: string, options?: RequestInit) => {
+    const path = String(url), body = options?.body ? JSON.parse(String(options.body)) : undefined; calls.push({ path, body });
+    if (path.endsWith("/catalog")) return Response.json({ providers: [{ id: "openrouter", name: "OpenRouter" }], apis: ["openai-completions"], models: [{ provider: "openrouter", id: "builtin", contextWindow: 32000, maxTokens: 4000 }] });
+    if (path.endsWith("/models")) return Response.json({ models: [{ id: "cached", name: "缓存模型", contextWindow: 64000, maxTokens: 8000 }] });
+    return Response.json({ id: "config-test", revision: 1, validated: path.endsWith("/check"), summary: [], form: form() });
+  }) as typeof fetch;
+  try {
+    render(<ConfigurationForm kind="models" />, root); button(root, "编辑配置").click();
+    await until(() => !!root.querySelector('[role="combobox"][aria-label="模型"]') && root.textContent!.includes("目录中有 2 个模型"));
+    const picker = root.querySelector('[role="combobox"][aria-label="模型"]') as HTMLInputElement;
+    expect(picker.value).toBe("builtin");
+    picker.dispatchEvent(new FocusEvent("focus")); await until(() => options(root).length === 2);
+    options(root).find(value => value.textContent!.startsWith("cached"))!.click(); await until(() => picker.value === "cached");
+    expect(options(root)).toEqual([]);
+    button(root, "保存草稿并校验").click(); await until(() => !!button(root, "预览应用配置"));
+    expect(calls.find(value => value.path.endsWith("/edit"))?.body.patch).toMatchObject({ mode: "builtin", model: "cached", key: { mode: "keep" } });
+    expect(calls.find(value => value.path.endsWith("/models"))?.body).toEqual({ id: "config-test", patch: { provider: "openrouter", mode: "builtin", key: { mode: "keep" } } });
+    expect(calls.find(value => value.path.endsWith("/check"))?.body).toMatchObject({ network: true, refresh: false });
+    render(null, root); kind = "relay"; calls.length = 0;
+    render(<ConfigurationForm kind="relay" />, root); button(root, "编辑配置").click(); await until(() => !!root.querySelector('input[type="checkbox"]'));
+    expect(root.querySelector('input[type="password"]')).toBeNull();
+    const enabled = root.querySelector('input[type="checkbox"]') as HTMLInputElement; enabled.checked = false; enabled.dispatchEvent(new Event("change", { bubbles: true })); await Bun.sleep(10);
+    button(root, "保存草稿并校验").click(); await until(() => !!button(root, "预览应用配置"));
+    expect(calls.find(value => value.path.endsWith("/edit"))?.body.patch).toMatchObject({ enabled: false, secret: { mode: "keep" }, accessKey: { mode: "keep" }, token: { mode: "keep" } });
+    expect(calls.some(value => value.path === "/api/tasks")).toBe(false);
+  } finally { await act(() => render(null, root)); root.remove(); globalThis.fetch = previous; }
+});
+
+test("自定义服务商：填写协议、端点和密钥后获取模型列表，关键词筛选、键盘或点击选择，选中的模型带上已知上限；换端点后列表作废", async () => {
+  const previous = globalThis.fetch, root = document.createElement("div"); document.body.append(root);
+  const calls: { path: string; body: any }[] = []; let listed: Response | (() => Response) = () => Response.json({ models: [{ id: "gpt-x" }, { id: "other-model", contextWindow: 32000 }] });
+  const form = { kind: "models", provider: "gw", model: "saved", thinking: "off", catalogModels: [],
+    providers: [{ id: "gw", custom: true, api: "openai-completions", baseUrl: "https://gw.test/v1", hasKey: true, models: [{ id: "saved", name: "已保存", contextWindow: 1000, maxTokens: 100 }] }] };
+  globalThis.fetch = (async (url: string, options?: RequestInit) => {
+    const path = String(url), body = options?.body ? JSON.parse(String(options.body)) : undefined; calls.push({ path, body });
+    if (path.endsWith("/catalog")) return Response.json({ providers: [], apis: ["openai-completions", "bedrock-converse-stream", "anthropic-messages"], listable: ["openai-completions", "anthropic-messages"],
+      models: [{ provider: "openai", id: "gpt-x", name: "GPT X", contextWindow: 400000, maxTokens: 128000, reasoning: true, input: ["text", "image"] }] });
+    if (path.endsWith("/models")) return typeof listed === "function" ? listed() : listed;
+    return Response.json({ id: "config-test", revision: 1, validated: path.endsWith("/check"), summary: [], form });
+  }) as typeof fetch;
+  const picker = () => root.querySelector('[role="combobox"][aria-label="模型 ID"]') as HTMLInputElement;
+  const type = (input: HTMLInputElement, value: string) => { input.value = value; input.dispatchEvent(new Event("input", { bubbles: true })); };
+  const key = (input: HTMLInputElement, name: string) => input.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
+  try {
+    render(<ConfigurationForm kind="models" />, root); button(root, "编辑配置").click();
+    await until(() => !!picker() && !root.querySelector("fieldset")!.disabled);
+    // Protocols carry their documented names; the endpoint field says where the base URL ends.
+    const protocol = [...root.querySelectorAll("select")].find(value => [...value.options].some(option => option.value === "anthropic-messages"))!;
+    expect([...protocol.options].map(option => option.textContent)).toEqual(["OpenAI Chat Completions（openai-completions）", "Anthropic Messages（anthropic-messages）",
+      "Amazon Bedrock Converse（bedrock-converse-stream）"]);
+    expect(root.textContent).toContain("请求发到 <端点>/chat/completions");
+    expect(calls.some(value => value.path.endsWith("/models"))).toBe(false);
+    expect(root.textContent).not.toContain("允许刷新模型目录"); expect(root.textContent).not.toContain("本次刷新模型目录");
+    // Focusing the picker refreshes once; the open list receives the new models immediately.
+    picker().dispatchEvent(new FocusEvent("focus")); await until(() => root.textContent!.includes("已获取 2 个模型"));
+    expect(calls.find(value => value.path === "/api/configuration/models")?.body).toEqual({ id: "config-test",
+      patch: { provider: "gw", mode: "custom", api: "openai-completions", baseUrl: "https://gw.test/v1", key: { mode: "keep" } } });
+    picker().dispatchEvent(new FocusEvent("focus")); await until(() => options(root).length === 3);
+    expect(calls.filter(value => value.path.endsWith("/models"))).toHaveLength(1);
+    expect(options(root).map(value => value.querySelector(".model-picker-id")!.textContent)).toEqual(["saved", "gpt-x", "other-model"]);
+    // Every word must match: an ID typed so far is also the value, so one that is not listed can be kept.
+    type(picker(), "other mod"); await until(() => options(root).length === 1);
+    expect(options(root)[0]!.textContent).toContain("上下文 32000");
+    type(picker(), "nothing-like-it"); await until(() => root.textContent!.includes("没有匹配的模型"));
+    type(picker(), "gpt"); await until(() => options(root).length === 1);
+    key(picker(), "Enter"); await until(() => picker().value === "gpt-x" && options(root).length === 0);
+    button(root, "保存草稿并校验").click(); await until(() => calls.some(value => value.path.endsWith("/edit")));
+    // A listed model with no limits of its own takes the bundled catalogue's; a saved one keeps its own definition.
+    expect(calls.find(value => value.path.endsWith("/edit"))?.body.patch.model).toMatchObject({ id: "gpt-x", name: "GPT X", contextWindow: 400000,
+      maxTokens: 128000, input: ["text", "image"], reasoning: true });
+    await until(() => !!button(root, "预览应用配置"));
+
+    // Another endpoint invalidates the list; a protocol without a list endpoint cannot fetch; a refusal is shown.
+    const endpoint = [...root.querySelectorAll('input[type="text"]')].find(value => (value as HTMLInputElement).value === "https://gw.test/v1") as HTMLInputElement;
+    type(endpoint, "https://gw.test/v2"); await until(() => !root.textContent!.includes("已获取 2 个模型"));
+    protocol.value = "bedrock-converse-stream"; protocol.dispatchEvent(new Event("change", { bubbles: true }));
+    await until(() => root.textContent!.includes("这个协议没有模型列表接口"));
+    picker().dispatchEvent(new FocusEvent("focus")); expect(calls.filter(value => value.path.endsWith("/models"))).toHaveLength(1);
+    protocol.value = "anthropic-messages"; protocol.dispatchEvent(new Event("change", { bubbles: true }));
+    await until(() => root.textContent!.includes("不含 /v1"));
+    listed = Response.json({ error: "模型端点拒绝了请求（HTTP 401）：请检查 API 密钥及其权限", code: "input" }, { status: 409 });
+    picker().dispatchEvent(new FocusEvent("focus")); await until(() => !!root.querySelector('.form-error[role="alert"]'));
+    expect(root.querySelector('.form-error[role="alert"]')!.textContent).toContain("HTTP 401");
+    listed = () => Response.json({ models: [{ id: "retry-ok" }] });
+    button(root, "重试刷新").click(); await until(() => root.textContent!.includes("已获取 1 个模型"));
+    expect(root.querySelector('.form-error[role="alert"]')).toBeNull();
+  } finally { await act(() => render(null, root)); root.remove(); globalThis.fetch = previous; }
+});

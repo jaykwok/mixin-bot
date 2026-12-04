@@ -1,0 +1,136 @@
+import { expect, test } from "bun:test";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { runNative, nativePayload, type NativeResult } from "../../ops/core/native-process.ts";
+import { tempFixture } from "../helpers/temp.ts";
+
+const source = resolve(import.meta.dir, "../..");
+const windows = process.platform === "win32";
+
+// Only native Task Scheduler/CIM effects are substituted. The real platform script and Stop-ProjectBot are loaded.
+const harness = `
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$global:fixture=Get-Content -LiteralPath $env:FIXTURE_FACTS -Raw -Encoding UTF8 | ConvertFrom-Json
+$global:effects=[Collections.Generic.List[string]]::new()
+function Get-ScheduledTask {
+    param($TaskName, $ErrorAction)
+    if ($global:fixture.inventoryError) { throw '任务清单无法读取' }
+    if ($global:fixture.duplicate) { $global:fixture.task }
+    $global:fixture.task
+}
+function Get-CimInstance {
+    param($ClassName, $Filter, $ErrorAction)
+    if ($global:fixture.processError) { throw '进程清单无法读取' }
+    if ($global:fixture.foreground) { [pscustomobject]@{ ProcessId=54321; CommandLine=('bun.exe "'+(Join-Path $env:FIXTURE_ROOT 'src/server/index.ts')+'"') } }
+    if ($global:fixture.recorded) {
+        [pscustomobject]@{ ProcessId=$global:fixture.recorded.pid; CommandLine='bun.exe app.ts'
+            CreationDate=[DateTimeOffset]::FromUnixTimeMilliseconds([long]$global:fixture.recorded.created).LocalDateTime }
+    }
+}
+function Disable-ScheduledTask { param($TaskName,$ErrorAction); $global:effects.Add('disable'); $global:fixture.task.State='Disabled' }
+function Enable-ScheduledTask { param($TaskName,$ErrorAction); $global:effects.Add('enable'); $global:fixture.task.State='Ready' }
+function Stop-ScheduledTask {
+    param($TaskName,$ErrorAction)
+    $global:effects.Add('stop')
+    if ($global:fixture.stopError) { throw '合成停止失败中文' }
+    $global:fixture.task.State='Disabled'
+}
+function Start-ScheduledTask { param($TaskName,$ErrorAction); $global:effects.Add('start'); $global:fixture.task.State='Running' }
+function Unregister-ScheduledTask {
+    param($TaskName,$Confirm,$ErrorAction)
+    $global:effects.Add('unregister')
+    if ($global:fixture.unregisterError) { throw '合成注销失败' }
+    if (-not $global:fixture.keepTask) { $global:fixture.task=$null }
+}
+$global:LASTEXITCODE=0
+& $env:FIXTURE_PLATFORM -RequestBase64 $env:FIXTURE_REQUEST
+$code=$LASTEXITCODE
+[IO.File]::WriteAllText($env:FIXTURE_EFFECTS,(ConvertTo-Json -InputObject @($global:effects) -Compress),[Text.UTF8Encoding]::new($false))
+exit $code
+`;
+
+async function fixture() {
+  const f = await tempFixture("native-windows-");
+  const root = join(f.root, "中文 project"), script = join(f.root, "invoke.ps1");
+  const facts = join(f.root, "facts.json"), effects = join(f.root, "effects.json");
+  await writeFile(script, "\ufeff" + harness.replace(/\r?\n/g, "\r\n"));
+  const task = { TaskName: "mixin-bot", TaskPath: "\\", State: "Ready",
+    Principal: { UserId: "test-user", GroupId: null, LogonType: "S4U", RunLevel: "Highest" },
+    Actions: [{ Execute: "powershell.exe", Arguments: "-File fixture.ps1", WorkingDirectory: root }] };
+  const call = async (action: string, fields: Record<string, unknown> = {}, expected?: string) => {
+    await writeFile(facts, JSON.stringify({ task, ...fields }));
+    let stderr = "";
+    const result = await runNative({ command: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script],
+      cwd: f.root, protocol: true, env: { ...process.env, FIXTURE_FACTS: facts, FIXTURE_EFFECTS: effects, FIXTURE_ROOT: root,
+        FIXTURE_PLATFORM: join(source, "ops/core/windows-platform.ps1"),
+        FIXTURE_REQUEST: Buffer.from(JSON.stringify({ action, project: root, task: "mixin-bot", ...(expected ? { expected } : {}) })).toString("base64") },
+    }, (text, stream) => { expect(stream).toBe("stderr"); stderr += text; });
+    return { ...result, stderr, effects: JSON.parse(await readFile(effects, "utf8")) as string[] };
+  };
+  return { ...f, root, task, call };
+}
+const service = (result: NativeResult) => nativePayload(result, "inspect") as { identity: string; owned: boolean; state: string };
+
+test.skipIf(!windows)("真实 Windows 平台脚本保留单一 JSON；启停只在相同身份上执行，状态不影响部署身份", async () => {
+  const f = await fixture();
+  try {
+    const before = service(await f.call("inspect"));
+    expect(before).toMatchObject({ owned: true, state: "stopped" });
+    expect(before.identity).toMatch(/^[a-f0-9]{64}$/);
+    const running = { ...f.task, State: "Running" };
+    expect(service(await f.call("inspect", { task: running })).identity).toBe(before.identity);
+    const stop = await f.call("stop", { task: running }, before.identity);
+    expect(nativePayload(stop, "stop")).toBeNull();
+    expect(stop.effects).toEqual(["disable", "stop", "enable"]);
+    expect(stop.stderr).toBe("");
+    const start = await f.call("start", { task: { ...f.task, State: "Disabled" } }, before.identity);
+    expect(nativePayload(start, "start")).toBeNull(); expect(start.effects).toEqual(["enable", "start"]);
+    const changed = await f.call("start", { task: { ...f.task, Principal: { ...f.task.Principal, UserId: "another" } } }, before.identity);
+    expect(changed.code).toBe(1); expect(changed.effects).toEqual([]);
+    const failed = await f.call("stop", { task: running, stopError: true }, before.identity);
+    expect(failed.code).toBe(1); expect(failed.stdout).toBe("");
+    expect(failed.stderr).toContain("合成停止失败中文"); expect(failed.effects).toEqual(["disable", "stop", "enable"]);
+  } finally { await f.cleanup(); }
+}, 30_000);
+
+test.skipIf(!windows)("真实 Windows 平台脚本移除任务：停止后保持禁用再注销，确认任务和进程都不在；身份不符时不动，停止失败时恢复启用且不注销", async () => {
+  const f = await fixture();
+  try {
+    const identity = service(await f.call("inspect")).identity, running = { ...f.task, State: "Running" };
+    const removed = await f.call("remove", { task: running }, identity);
+    expect(nativePayload(removed, "remove")).toBeNull(); expect(removed.stderr).toBe("");
+    expect(removed.effects).toEqual(["disable", "stop", "unregister"]);
+    const changed = await f.call("remove", { task: { ...running, Principal: { ...f.task.Principal, UserId: "another" } } }, identity);
+    expect(changed.code).toBe(1); expect(changed.effects).toEqual([]);
+    // (No foreground case: the real Stop-ProjectBot would taskkill the fixture's process ID on this machine.)
+    const failed = await f.call("remove", { task: running, stopError: true }, identity);
+    expect(failed.code).toBe(1); expect(failed.effects).toEqual(["disable", "stop", "enable"]); expect(failed.stderr).toContain("合成停止失败中文");
+    const kept = await f.call("remove", { task: running, keepTask: true }, identity);
+    expect(kept.code).toBe(1); expect(kept.stderr).toContain("still registered"); expect(kept.effects).toEqual(["disable", "stop", "unregister"]);
+    const absent = await f.call("remove", { task: null }, service(await f.call("inspect", { task: null })).identity);
+    expect(absent.code).toBe(1); expect(absent.effects).toEqual([]);
+  } finally { await f.cleanup(); }
+}, 60_000);
+
+test.skipIf(!windows)("真实 Windows 状态读取拒绝清单错误、前台进程、陌生任务和未识别任务状态", async () => {
+  const f = await fixture();
+  try {
+    const identity = service(await f.call("inspect")).identity;
+    for (const fields of [{ inventoryError: true }, { duplicate: true }, { processError: true }]) {
+      const failed = await f.call("inspect", fields);
+      expect(failed.code).toBe(1); expect(failed.stdout).toBe(""); expect(failed.effects).toEqual([]);
+    }
+    for (const fields of [{ foreground: true }, { task: { ...f.task, State: "Queued" } }]) {
+      expect(service(await f.call("inspect", fields)).state).toBe("unsupported");
+      const failed = await f.call("start", fields, identity);
+      expect(failed.code).toBe(1); expect(failed.effects).toEqual([]);
+    }
+    expect(service(await f.call("inspect", { task: null })).state).toBe("absent");
+    expect(service(await f.call("inspect", { task: { ...f.task, Actions: [{ ...f.task.Actions[0], WorkingDirectory: join(f.root, "another") }] } })).owned).toBe(false);
+    await mkdir(join(f.root, "data/state"), { recursive: true });
+    await writeFile(join(f.root, "data/state/instance.json"), '{"token":"fixture-token-never-print", broken');
+    const malformed = await f.call("inspect");
+    expect(malformed.code).toBe(1); expect(malformed.stdout).toBe(""); expect(malformed.stderr).not.toContain("fixture-token-never-print");
+  } finally { await f.cleanup(); }
+}, 30_000);
