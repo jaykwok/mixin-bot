@@ -108,8 +108,9 @@ test("a non-interruptible builtin returns timeout promptly and cannot dispatch l
   const sandbox = new CodemodeSandbox({ acquireWorker: workers.acquireWorker, onWorkerStarted: workers.onWorkerStarted });
   let calls = 0;
   const entered = Promise.withResolvers<void>();
-  const run = sandbox.start("await tools.started({}); /^(a+)+$/.test('a'.repeat(27) + '!'); await tools.late({});", {
-    startedAt: Date.now(), seed: 1, timeoutMs: 200, tools: [{ name: "started" }, { name: "late" }],
+  // Give slow Windows CI runners enough headroom to boot the worker and dispatch tools.started before timeoutMs fires.
+  const run = sandbox.start("await tools.started({}); /^(a+)+$/.test('a'.repeat(30) + '!'); await tools.late({});", {
+    startedAt: Date.now(), seed: 1, timeoutMs: 1500, tools: [{ name: "started" }, { name: "late" }],
     onCall: call => { calls++; run.deliver(1, Date.now(), call.id, { ok: true, value: null }); entered.resolve(); },
   });
   await entered.promise;

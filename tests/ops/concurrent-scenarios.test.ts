@@ -192,9 +192,11 @@ test("a body that has not settled once its processes ended keeps its fixture and
 test("no more scenarios run at once than there are slots, and every queued one runs", async () => {
   const run = scenarioRunner({ slots: 2, budgetMs: 60000 });
   let active = 0, most = 0, done = 0;
+  const bothActive = Promise.withResolvers<void>();
   await Promise.all(Array.from({ length: 5 }, (_, index) => run(`slot ${index}`, async () => ({ cleanup: async () => {} }), async () => {
     active++; most = Math.max(most, active);
-    await Bun.sleep(100);
+    if (active === 2) bothActive.resolve();
+    await Promise.race([bothActive.promise, Bun.sleep(5000)]);
     active--; done++;
   })));
   expect(most).toBe(2);

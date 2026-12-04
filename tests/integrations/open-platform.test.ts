@@ -131,7 +131,8 @@ describe("stream", () => {
 
   test("a connection dropped as soon as it opens keeps backing off; only a connection that stayed open starts the backoff over", async () => {
     // Another instance holding the application's one connection: every connection opens and is closed at once.
-    const stream = new StreamConnection(client(), { onEvent: () => {}, initialBackoffMs: 50, maxBackoffMs: 5000, stableAfterMs: 150 });
+    // Keep stableAfterMs well above transient Windows CI loopback/event-loop stalls so immediate drops never falsely reset backoff.
+    const stream = new StreamConnection(client(), { onEvent: () => {}, initialBackoffMs: 50, maxBackoffMs: 5000, stableAfterMs: 1500 });
     const seen = new Set<unknown>();
     let drops = 0;
     const started = Date.now();
@@ -297,13 +298,17 @@ describe("sending", () => {
   });
 
   test("a timeout after the platform received the message is uncertain and never resent", async () => {
-    const sender = new MessageSender(client({ timeoutMs: 100 }));
+    const api = client({ timeoutMs: 500 });
+    await api.appToken.get();
+    const sender = new MessageSender(api);
     let received = 0;
-    fake.route("POST /open-apis/v1/messages/v1/send", async () => { received++; await Bun.sleep(400); return json({ success: true, code: 200 }); });
-    const outcome = await sender.send(direct, textMessage("x"));
-    expect(outcome.status).toBe("uncertain");
-    await Bun.sleep(50);
-    expect(received).toBe(1);
+    const release = Promise.withResolvers<void>();
+    fake.route("POST /open-apis/v1/messages/v1/send", async () => { received++; await release.promise; return json({ success: true, code: 200 }); });
+    try {
+      const outcome = await sender.send(direct, textMessage("x"));
+      expect(outcome.status).toBe("uncertain");
+      expect(received).toBe(1);
+    } finally { release.resolve(); }
   });
 
   test("a reset connection is uncertain; a refused connection is retried and then failed", async () => {

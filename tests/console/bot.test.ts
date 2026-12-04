@@ -12,8 +12,9 @@ const file = join(fixture.root, "instance.json");
 type Health = { status?: string; verificationOnly?: boolean; instanceId?: string };
 const fake = {
   token: "token-0123456789abcdef", instanceId: crypto.randomUUID(), startedAt: 1_000, health: {} as Health,
-  healthCalls: 0, delayMs: 0, inFlight: 0, maxInFlight: 0,
-  answer: (_op: Record<string, unknown>) => new Response(JSON.stringify({ status: "ok", result: { ok: true } }), { headers: { "content-type": "application/json" } }),
+  healthCalls: 0, inFlight: 0, maxInFlight: 0,
+  answer: (_op: Record<string, unknown>): Response | Promise<Response> =>
+    new Response(JSON.stringify({ status: "ok", result: { ok: true } }), { headers: { "content-type": "application/json" } }),
 };
 const server = Bun.serve({
   hostname: "127.0.0.1", port: 0,
@@ -27,8 +28,7 @@ const server = Bun.serve({
     fake.inFlight++;
     fake.maxInFlight = Math.max(fake.maxInFlight, fake.inFlight);
     try {
-      if (fake.delayMs) await Bun.sleep(fake.delayMs);
-      return fake.answer(await request.json() as Record<string, unknown>);
+      return await fake.answer(await request.json() as Record<string, unknown>);
     } finally { fake.inFlight--; }
   },
 });
@@ -38,7 +38,7 @@ const record = (token = fake.token, instanceId = fake.instanceId) =>
   writeFile(file, JSON.stringify({ pid: process.pid, port: server.port, token, instanceId, startedAt: fake.startedAt }));
 
 beforeEach(async () => {
-  fake.token = "token-0123456789abcdef"; fake.instanceId = crypto.randomUUID(); fake.health = {}; fake.healthCalls = 0; fake.delayMs = 0; fake.maxInFlight = 0;
+  fake.token = "token-0123456789abcdef"; fake.instanceId = crypto.randomUUID(); fake.health = {}; fake.healthCalls = 0; fake.maxInFlight = 0;
   fake.answer = () => Response.json({ status: "ok", result: { ok: true } });
   await record();
 });
@@ -91,23 +91,37 @@ test("the route's own 404 (a missing space) is an answer, not a token mismatch",
 });
 
 test("keeps at most `concurrency` requests in flight; a waiting caller can give up", async () => {
-  fake.delayMs = 80;
   const link = new BotLink({ instanceFile: file, concurrency: 2 });
   await link.read({ op: "spaces" });
+  const bothEntered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  fake.answer = async () => {
+    if (fake.inFlight >= 2) bothEntered.resolve();
+    await release.promise;
+    return Response.json({ status: "ok", result: { ok: true } });
+  };
   const controller = new AbortController();
   const runs = [link.read({ op: "spaces" }), link.read({ op: "spaces" })];
   const waiting = link.read({ op: "spaces" }, controller.signal);
   const last = link.read({ op: "spaces" });
-  controller.abort(new Error("page closed"));
-  expect((await failure(waiting)).message).toBe("page closed");
+  try {
+    await bothEntered.promise;
+    controller.abort(new Error("page closed"));
+    expect((await failure(waiting)).message).toBe("page closed");
+  } finally { release.resolve(); }
   await Promise.all([...runs, last]);
   expect(fake.maxInFlight).toBe(2);
 });
 
 test("a bot that does not answer in time is a timeout, a closed port is offline", async () => {
-  fake.delayMs = 300;
-  const slow = await failure(new BotLink({ instanceFile: file, timeoutMs: 50 }).read({ op: "spaces" }));
-  expect([slow.name, (slow as BotReadError).status]).toEqual(["BotReadError", 504]);
+  // Verify /health first so timeoutMs applies cleanly to the read request even on slow CI runners.
+  const link = new BotLink({ instanceFile: file, timeoutMs: 300 });
+  await link.read({ op: "spaces" });
+  const release = Promise.withResolvers<void>();
+  fake.answer = async () => { await release.promise; return Response.json({ status: "ok", result: { ok: true } }); };
+  try {
+    const slow = await failure(link.read({ op: "spaces" }));
+    expect([slow.name, (slow as BotReadError).status]).toEqual(["BotReadError", 504]);
+  } finally { release.resolve(); }
   const closed = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
   const port = closed.port;
   await closed.stop(true);

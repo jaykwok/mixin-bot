@@ -126,7 +126,7 @@ test("/stop ends the retries of an earlier failing reply", async () => {
   const f = setup(), answer = "failing answer"; f.faux.setResponses([fauxAssistantMessage(answer)]);
   let attempts = 0;
   const send = f.out.outbound.send;
-  const service = new DurableService({ ...f.common, limits: { ...f.common.limits, deliveryRetryMs: [300] },
+  const service = new DurableService({ ...f.common, limits: { ...f.common.limits, deliveryRetryMs: [1500] },
     outbound: { ...f.out.outbound, send: async (target, message, options) => {
       if (message.msgType === "markdown" && message.content.content.endsWith(answer)) { attempts++; return { status: "failed", reason: "synthetic" }; }
       return send(target, message, options);
@@ -135,7 +135,7 @@ test("/stop ends the retries of an earlier failing reply", async () => {
     await service.admit(f.out.message(GROUP, PHONE, "question"));
     await until(() => attempts === 1, "the first attempt");
     expect(await service.control(f.out.message(GROUP, PHONE, "/stop"))).toContain("已经停下");
-    await Bun.sleep(600);
+    await Bun.sleep(1800);
     expect(attempts).toBe(1);
     expect(await pendingOf(service)).toEqual([]);
     const delivery = Object.values((await service.records(scopeOf(GROUP), PHONE)).requests)[0]!.delivery!;

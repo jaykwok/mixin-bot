@@ -661,18 +661,22 @@ test("stdio MCP inherits only selected environment and uses the member's cwd", a
 test.each(["timeout", "cancel"])("stdio MCP sends no tools/call the gate releases after the request's %s", async mode => {
   const log = join(f.root, `stdio-log-${++n}.txt`);
   const config: McpServerConfig = { name: `stdio${n}`, transport: "stdio", command: process.execPath, args: [fixtureServer, "log", log], tools: ["echo"] };
-  const manager = new McpTools({ servers: [config] }, join(f.root, `discovery-${n}`), mode === "timeout" ? { callMs: 500 } : {});
+  // callMs also caps connectTimeoutMs / listTools; give Windows CI enough room to spawn the stdio supervisor before entering the gate.
+  const manager = new McpTools({ servers: [config] }, join(f.root, `discovery-${n}`), mode === "timeout" ? { callMs: 3000 } : {});
   const caller = new AbortController(), held = Promise.withResolvers<void>(), released = Promise.withResolvers<unknown>();
+  let entered = false;
   try {
     await manager.initialize(new AbortController().signal);
     // The gate admits the call the moment its signal says the request ended, while the session is still open.
     const work = manager.call(manager.catalogue[0]!, member, { text: "late" }, caller.signal, async (dispatch, signal) => {
+      entered = true;
       held.resolve();
       await new Promise<void>(resolve => { signal.addEventListener("abort", () => resolve(), { once: true }); if (signal.aborted) resolve(); });
       try { const sent = await dispatch(); released.resolve(undefined); return sent; } catch (error) { released.resolve(error); throw error; }
     });
     const failed = expect(work).rejects.toThrow();
-    await held.promise;
+    await Promise.race([held.promise, work.catch(() => {})]);
+    expect(entered).toBe(true);
     if (mode === "cancel") caller.abort(new Error("synthetic cancel"));
     await failed;
     expect(await released.promise).toBeInstanceOf(Error);

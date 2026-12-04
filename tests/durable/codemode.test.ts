@@ -1156,7 +1156,8 @@ return "done";`);
     const hangProbe = probe("probe_hang", hang);
     const group = await openGroup({ modules: [module(hangProbe)] });
     try {
-      const run = await script(group, await member(group), `// @options: {"timeout_ms": 300}\nawait tools.probe_hang({});\nreturn 1;`);
+      // The sandbox timer starts before the worker finishes booting; give slow Windows CI runners room to enter probe_hang.
+      const run = await script(group, await member(group), `// @options: {"timeout_ms": 2000}\nawait tools.probe_hang({});\nreturn 1;`);
       expect(run.result.isError).toBe(true);
       expect(run.result.text).toContain("Script failed");
       expect(run.result.text).toContain("Script timed out");
