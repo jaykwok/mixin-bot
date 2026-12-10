@@ -18,9 +18,9 @@ async function asset(arch: string, libc: string) {
 
 test.skipIf(!bash)("the pinned Bun follows the architecture of a glibc host; a musl host is refused before any download", async () => {
   expect(await asset("x86_64", "ldd (Ubuntu GLIBC 2.39-0ubuntu8.6) 2.39")).toEqual({ code: 0, stderr: "",
-    stdout: "bun-linux-x64-baseline e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76\n" });
+    stdout: "bun-linux-x64-baseline dcb23a18a1c2fff12d57bcef696dbbb42eb67fde29f43816ecb595459a24c463\n" });
   expect(await asset("aarch64", "ldd (GNU libc) 2.41")).toEqual({ code: 0, stderr: "",
-    stdout: "bun-linux-aarch64 baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e\n" });
+    stdout: "bun-linux-aarch64 18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84\n" });
   for (const arch of ["x86_64", "aarch64"]) {
     expect(await asset(arch, "musl libc (x86_64)\nVersion 1.2.5")).toEqual({ code: 1, stdout: "", stderr: "不支持 Alpine/musl 主机（宿主侧核心需要 glibc），未下载运行时\n" });
   }
