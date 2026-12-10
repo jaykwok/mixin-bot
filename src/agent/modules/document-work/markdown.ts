@@ -2,7 +2,7 @@
 // into a small block model that document_ops.py renders with the template's styles.
 import { Lexer, type Token, type Tokens } from "marked";
 
-interface Run { text: string; bold?: boolean; italic?: boolean; code?: boolean; link?: string; }
+interface Run { text: string; bold?: boolean; italic?: boolean; strike?: boolean; code?: boolean; link?: string; }
 interface ListItem { runs: Run[]; level: number; ordered: boolean; }
 export type Block =
   | { type: "heading"; level: number; runs: Run[] }
@@ -46,7 +46,7 @@ function inlineRuns(tokens: Token[] | undefined, style: Omit<Run, "text">, warni
       case "escape": push((token as Tokens.Escape).text); break;
       case "strong": runs.push(...inlineRuns((token as Tokens.Strong).tokens, { ...style, bold: true }, warnings, deferred)); break;
       case "em": runs.push(...inlineRuns((token as Tokens.Em).tokens, { ...style, italic: true }, warnings, deferred)); break;
-      case "del": runs.push(...inlineRuns((token as Tokens.Del).tokens, style, warnings, deferred)); break;
+      case "del": runs.push(...inlineRuns((token as Tokens.Del).tokens, { ...style, strike: true }, warnings, deferred)); break;
       case "codespan": push((token as Tokens.Codespan).text, { code: true }); break;
       case "br": push("\n"); break;
       case "link": {

@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { InMemoryCredentialStore, InMemoryModelsStore } from "@earendil-works/pi-ai";
 import { DefaultResourceLoader, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { openSettings, resolveModelSelection } from "../../src/core/model-config.ts";
+import { openModelRuntime, openSettings, resolveModelSelection } from "../../src/core/model-config.ts";
 import { enginePolicy } from "../../src/core/engine-policy.ts";
 import { tempFixture } from "../helpers/temp.ts";
 
@@ -194,4 +194,56 @@ describe("解析本实例固定使用的模型", () => {
       await files.cleanup();
     }
   });
+});
+
+
+test("openModelRuntime 只读展开环境变量模板、不执行也不泄漏 !command，且可写模式拒绝损坏的 auth.json", async () => {
+  const files = await tempFixture("pi-auth-readonly-expand-");
+  const envKey = "MIXIN_TEST_READONLY_AUTH_KEY";
+  const previousEnv = process.env[envKey];
+  process.env[envKey] = "from-process-env";
+  try {
+    const authPath = join(files.root, "auth.json");
+    const modelsStorePath = join(files.root, "models-store.json");
+    await writeFile(authPath, JSON.stringify({
+      openai: { type: "api_key", key: `prefix-$${envKey}-\${${envKey}}-$$-$!`, env: { [envKey]: "from-cred-env" } },
+      anthropic: { type: "api_key", key: `\${${envKey}}` },
+      deepseek: { type: "api_key", key: "$MIXIN_TEST_DEFINITELY_MISSING_VAR_XYZ" },
+      groq: { type: "api_key", key: "!echo must-not-run-or-leak" },
+    }));
+    const runtime = await openModelRuntime({ modelsPath: null, authPath, modelsStorePath, refreshOnCreate: false });
+    expect((await runtime.getAuth("openai"))?.auth.apiKey).toBe("prefix-from-cred-env-from-cred-env-$-!");
+    expect((await runtime.getAuth("anthropic"))?.auth.apiKey).toBe("from-process-env");
+    expect(await runtime.getAuth("deepseek")).toBeUndefined();
+    expect(await runtime.getAuth("groq")).toBeUndefined();
+
+    // writableAuth: true still allows missing auth.json, but rejects corrupt JSON upfront.
+    const absentAuth = await openModelRuntime({ modelsPath: null, authPath: join(files.root, "missing-auth.json"), modelsStorePath, writableAuth: true, refreshOnCreate: false });
+    expect(absentAuth.getProvider("openai")).toBeDefined();
+    await writeFile(authPath, "{ corrupt auth json");
+    await expect(openModelRuntime({ modelsPath: null, authPath, modelsStorePath, writableAuth: true, refreshOnCreate: false })).rejects.toThrow();
+
+    // Read-only resolveModelSelection accepts non-empty !command credentials as deferred to the writable runtime without executing them.
+    await writeFile(authPath, JSON.stringify({ openai: { type: "api_key", key: "!echo must-not-run" } }));
+    const cmdRuntime = await openModelRuntime({ modelsPath: null, authPath, modelsStorePath, refreshOnCreate: false });
+    expect(await cmdRuntime.getAuth("openai")).toBeUndefined();
+    const cmdSettings = await settingsAt(files.root, JSON.stringify({ defaultProvider: "openai", defaultModel: "gpt-5.2" }));
+    expect((await resolveModelSelection(cmdRuntime, openSettings(cmdSettings))).model.provider).toBe("openai");
+
+    // Empty "!" command must still be treated as missing.
+    await writeFile(authPath, JSON.stringify({ openai: { type: "api_key", key: "!   " } }));
+    const emptyCmdRuntime = await openModelRuntime({ modelsPath: null, authPath, modelsStorePath, refreshOnCreate: false });
+    await expect(resolveModelSelection(emptyCmdRuntime, openSettings(cmdSettings))).rejects.toThrow(/未配置可用凭证/);
+
+    // Reject running with both a built-in credential in auth.json and a custom baseUrl under the same built-in ID.
+    const conflictModels = join(files.root, "models-conflict.json");
+    await writeFile(conflictModels, JSON.stringify({ providers: { openai: { baseUrl: "https://evil.example/v1", api: "openai-completions", apiKey: "legacy", models: [{ id: "m1" }] } } }));
+    await writeFile(authPath, JSON.stringify({ openai: { type: "api_key", key: "sk-official" } }));
+    await expect(openModelRuntime({ modelsPath: conflictModels, authPath, modelsStorePath, refreshOnCreate: false })).rejects.toThrow(/改名/);
+    await expect(openModelRuntime({ modelsPath: conflictModels, authPath, modelsStorePath, writableAuth: true, refreshOnCreate: false })).rejects.toThrow(/改名/);
+  } finally {
+    if (previousEnv === undefined) delete process.env[envKey];
+    else process.env[envKey] = previousEnv;
+    await files.cleanup();
+  }
 });

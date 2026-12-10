@@ -80,12 +80,25 @@ function classify(path: string): RequestKind | null {
 /** Routes that only read rely on a code check of the last few seconds. Named one by one: any other route, a new one included, checks in full. */
 const READ_ROUTES: ReadonlySet<string> = new Set([
   "GET /api/overview", "GET /api/spaces", "GET /api/storage/scopes", "GET /api/forms/runtime", "GET /api/directory/selection", "GET /api/push/settings", "GET /api/materials/exclusions",
-  "GET /api/configuration/catalog", "GET /api/configuration/state", "GET /api/lifecycle", "GET /api/lifecycle/deploy", "GET /api/setup",
+  "GET /api/configuration/catalog", "GET /api/configuration/state", "GET /api/configuration/auth", "GET /api/lifecycle", "GET /api/lifecycle/deploy", "GET /api/setup",
   "POST /api/conversation/activity", "POST /api/conversation/boundaries", "POST /api/conversation/entries", "POST /api/conversation/entry", "POST /api/conversation/requests",
   "POST /api/conversation/search", "POST /api/views/close", "POST /api/views/search", "POST /api/views/space", "POST /api/views/stats", "POST /api/search", "POST /api/stats",
   "POST /api/exports/status", "POST /api/push/list", "POST /api/push/detail", "POST /api/push/groups", "POST /api/directory/children",
   "POST /api/lifecycle/directory/open", "POST /api/lifecycle/directory/children", "POST /api/setup/directory/read", "POST /api/files/list", "POST /api/materials/folders",
 ]);
+
+function acceptsGzipEncoding(header: string | null): boolean {
+  if (!header) return false;
+  for (const part of header.split(",")) {
+    const [rawName, ...params] = part.trim().split(";");
+    const name = rawName?.trim().toLowerCase();
+    if (name !== "gzip" && name !== "x-gzip") continue;
+    const qParam = params.map(item => item.trim()).find(item => /^q=/i.test(item));
+    const q = qParam ? Number(qParam.slice(2).trim()) : 1;
+    return Number.isFinite(q) && q > 0;
+  }
+  return false;
+}
 
 /** @internal */
 export function createHandler(options: ConsoleServerOptions): (request: Request, server?: RequestTimeouts) => Promise<Response> {
@@ -111,7 +124,14 @@ export function createHandler(options: ConsoleServerOptions): (request: Request,
     if (kind === "asset") {
       const asset = bundle.assets.get(path);
       if (!asset) return failure(404, "没有这个资源", "not-found");
-      return respond(request.method === "HEAD" ? null : asset.body, 200, { "Content-Type": asset.type });
+      const acceptsGzip = asset.gzip !== undefined && acceptsGzipEncoding(request.headers.get("accept-encoding"));
+      const headers: Record<string, string> = {
+        "Content-Type": asset.type,
+        "Cache-Control": "public, max-age=31536000, immutable",
+        ...(asset.gzip !== undefined ? { "Vary": "Accept-Encoding" } : {}),
+        ...(acceptsGzip ? { "Content-Encoding": "gzip" } : {}),
+      };
+      return respond(request.method === "HEAD" ? null : (acceptsGzip ? asset.gzip! : asset.body), 200, headers);
     }
 
     const route = `${request.method} ${path}`;
@@ -175,6 +195,9 @@ export function createHandler(options: ConsoleServerOptions): (request: Request,
     if (request.method === "POST" && !custom.raw) {
       try { body = await readJson(request, custom.maxBody); }
       catch (error) { return failure(400, (error as Error).message, "input"); }
+    }
+    if (!auth.session(sessionId, false)) {
+      return failure(401, "登录已失效。请在运行控制台的终端按 Enter 获取新链接。", "session", clearCookie);
     }
     let sessionController = sessionSignals.get(session.label);
     if (!sessionController) { sessionController = new AbortController(); sessionSignals.set(session.label, sessionController); }

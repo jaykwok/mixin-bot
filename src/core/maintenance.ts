@@ -1,10 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, rename } from "node:fs/promises";
+import { cp, lstat, mkdir, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { STATE_DIR } from "./storage.ts";
 import { lock } from "proper-lockfile";
-import { move } from "fs-extra";
+
+async function moveEntry(source: string, target: string): Promise<void> {
+  try {
+    await rename(source, target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+    await cp(source, target, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+    await rm(source, { recursive: true, force: true });
+  }
+}
 
 /** Atomically publish a staged file; retry brief Windows sharing locks without deleting the destination. */
 export async function replaceFile(temporary: string, destination: string): Promise<void> {
@@ -30,7 +39,7 @@ export async function archiveFile(path: string): Promise<string | null> {
   }
   await mkdir(trash, { recursive: true });
   const target = join(trash, `${Date.now()}-${randomUUID()}-${basename(source)}`);
-  try { await move(source, target, { overwrite: false }); return target; }
+  try { await moveEntry(source, target); return target; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
 }
 

@@ -5,6 +5,7 @@ import { link, lstat, mkdir, open, readdir, readFile, readlink, realpath, rm, un
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { publishJson } from "../lib/atomic-file.ts";
+import { log } from "../core/log.ts";
 
 export interface OfficeProfileRemoval {
   name: string;
@@ -179,32 +180,48 @@ export async function recoverOfficeProfiles(tempDir: string, report?: (deferred:
   const listed = await readdir(join(tempDir, JOURNAL)).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? [] : undefined);
   if (listed !== undefined && !listed.some(name => RECEIPT.test(name))) return 0;
   const { temp, root } = await journalRoot(tempDir), systemRoot = await realpath(tmpdir());
-  let removed = 0, deferred = 0;
+  let removed = 0, deferred = 0, refusal: unknown;
   for (const name of await readdir(root)) {
     if (!RECEIPT.test(name)) continue;
-    const raw = await readSmallRegularFile(join(root, name));
-    if (raw === undefined) throw new Error("Office 清理记录已变化，保留目录");
-    const receipt: Receipt = JSON.parse(raw);
-    if (receipt.version !== 1 || receipt.id + ".json" !== name || !/^[a-f0-9]{32}$/.test(receipt.owner)
-      || !Number.isSafeInteger(receipt.pid) || receipt.pid <= 0
-      || receipt.incarnation !== undefined && (typeof receipt.incarnation !== "string" || !receipt.incarnation || receipt.incarnation.length > 256)) {
-      throw new Error("Office 清理记录身份不匹配，拒绝删除");
+    let receipt: Receipt;
+    try {
+      const raw = await readSmallRegularFile(join(root, name));
+      if (raw === undefined) continue;
+      receipt = JSON.parse(raw) as Receipt;
+      if (!receipt || typeof receipt !== "object" || receipt.version !== 1 || receipt.id + ".json" !== name
+        || !/^[a-f0-9]{32}$/.test(receipt.owner) || !Number.isSafeInteger(receipt.pid) || receipt.pid <= 0
+        || receipt.incarnation !== undefined && (typeof receipt.incarnation !== "string" || !receipt.incarnation || receipt.incarnation.length > 256)) {
+        log.warn(`跳过身份不匹配的 Office 清理记录 ${name}，保留目录`);
+        continue;
+      }
+      // A restored backup can carry a receipt from a different machine/root. Keep it; it grants no authority here.
+      if (receipt.tempRoot !== temp || receipt.systemRoot !== systemRoot) continue;
+      if (receipt.owner === owner) { if (retryAfter.has(join(root, receipt.id))) deferred++; continue; }
+      if (await ownerLive(receipt)) continue;
+      const key = join(root, receipt.id);
+      if ((retryAfter.get(key) ?? 0) > Date.now()) { deferred++; continue; }
+      const deferredRaw = await readSmallRegularFile(join(root, receipt.id + ".deferred.json"));
+      if (deferredRaw !== undefined) {
+        const record = JSON.parse(deferredRaw) as { version?: unknown; id?: unknown; attemptedAt?: unknown } | null;
+        if (!record || typeof record !== "object" || record.version !== 1 || record.id !== receipt.id || !Number.isFinite(record.attemptedAt)) {
+          log.warn(`跳过损坏的 Office 延后记录 ${receipt.id}.deferred.json`);
+          continue;
+        }
+        if ((record.attemptedAt as number) + 60_000 > Date.now()) { deferred++; continue; }
+      }
+    } catch (error) {
+      log.warn(`跳过损坏或不可读的 Office 清理记录 ${name}：${String(error)}`);
+      continue;
     }
-    // A restored backup can carry a receipt from a different machine/root. Keep it; it grants no authority here.
-    if (receipt.tempRoot !== temp || receipt.systemRoot !== systemRoot) continue;
-    if (receipt.owner === owner) { if (retryAfter.has(join(root, receipt.id))) deferred++; continue; }
-    if (await ownerLive(receipt)) continue;
-    const key = join(root, receipt.id);
-    if ((retryAfter.get(key) ?? 0) > Date.now()) { deferred++; continue; }
-    const deferredRaw = await readSmallRegularFile(join(root, receipt.id + ".deferred.json"));
-    if (deferredRaw !== undefined) {
-      const record = JSON.parse(deferredRaw);
-      if (record.version !== 1 || record.id !== receipt.id || !Number.isFinite(record.attemptedAt)) throw new Error("Office 延后记录损坏");
-      if (record.attemptedAt + 60_000 > Date.now()) { deferred++; continue; }
+    try {
+      const result = await removeOwned(root, receipt);
+      if (result.status === "removed") removed++; else deferred++;
+    } catch (error) {
+      log.warn(`Office 配置目录清理被拒绝（${name}），保留记录：${String(error)}`);
+      refusal ??= error;
     }
-    const result = await removeOwned(root, receipt);
-    if (result.status === "removed") removed++; else deferred++;
   }
   if (report && announced.get(root) !== deferred) { announced.set(root, deferred); if (deferred) report(deferred); }
+  if (refusal !== undefined) throw refusal;
   return removed;
 }

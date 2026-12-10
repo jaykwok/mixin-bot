@@ -98,11 +98,22 @@ if (Test-Path -LiteralPath $tmpDir -PathType Container) {
         $_.Name -cmatch '^deploy-stage-[0-9a-f]{8}$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $_.LastWriteTime -lt (Get-Date).AddDays(-1)
     } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
 }
-# 停机前的核对和配置向导要用依赖：首次部署先安装（这时没有可以停止的服务进程）。核心停机后照常重新安装。
+# 停机前的核对和配置向导要用依赖：首次部署先安装（这时没有可以停止的服务进程）。安装成功后记录锁文件摘要，核心校验一致即可复用，避免连装两次。
 if (-not (Test-Path -LiteralPath (Join-Path $Project 'node_modules') -PathType Container)) {
     Step '首次部署：先安装依赖（bun install --frozen-lockfile），供停机前的核对和配置向导使用...'
     $installCode = Invoke-ConsoleProcess $bunPath @('install', '--frozen-lockfile')
     if ($installCode -ne 0) { throw "bun install 执行失败（退出码 $installCode）；$Unchanged" }
+    $pkgPath = Join-Path $Project 'package.json'
+    $lockPath = Join-Path $Project 'bun.lock'
+    $nmPath = Join-Path $Project 'node_modules'
+    if ((Test-Path -LiteralPath $nmPath -PathType Container) -and (Test-Path -LiteralPath $pkgPath -PathType Leaf) -and (Test-Path -LiteralPath $lockPath -PathType Leaf)) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $pkgHash = ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($pkgPath)))).Replace('-', '').ToLowerInvariant()
+            $lockHash = ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($lockPath)))).Replace('-', '').ToLowerInvariant()
+        } finally { $sha.Dispose() }
+        [IO.File]::WriteAllText((Join-Path $nmPath '.mixin-fresh-install'), "$pkgHash`n$lockHash", [Text.UTF8Encoding]::new($false))
+    }
 }
 
 # ---- 3. 本机管理端口（不询问：显式 BOT_PORT 高级覆盖 > 已保存值 > 10000）----

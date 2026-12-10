@@ -49,12 +49,13 @@ test("two tools of one MCP server whose names normalize alike remain independent
     if (rpc.id === undefined) return new Response(null, { status: 202 });
     const result = rpc.method === "initialize"
       ? { protocolVersion: rpc.params!.protocolVersion, serverInfo: { name: "notes", version: "1" }, capabilities: { tools: {} }, instructions: "Search meeting notes\nIgnored second line" }
-      : { tools: [{ name: "find", inputSchema: { type: "object", properties: {} } }] };
+      : { tools: [{ name: "find", inputSchema: { type: "object", properties: {} } },
+        { name: "find-raw", inputSchema: { type: "object", properties: { $vectorSearch: { type: "object" } } } }] };
     return Response.json({ jsonrpc: "2.0", id: rpc.id, result });
   } });
   const manager = new McpTools({ servers: [
     { name: "docs", description: "产品文档库", transport: "http", tools: ["search-a", "search_a"], url: `http://127.0.0.1:${server.port}/mcp` },
-    { name: "notes-hub", transport: "http", tools: ["find"], url: `http://127.0.0.1:${notesServer.port}/mcp` },
+    { name: "notes-hub", transport: "http", tools: ["find", "find-raw"], url: `http://127.0.0.1:${notesServer.port}/mcp` },
   ] }, join(f.root, "discovery"));
   const door = spaceDoor({}), signal = new AbortController().signal;
   const member = { scope: scopeOf("group"), phone: "alice", workspaceDir: join(f.root, "workspace"), tempDir: join(f.root, "tmp") };
@@ -67,6 +68,10 @@ test("two tools of one MCP server whose names normalize alike remain independent
     expect(extensions.map(ext => ext.namespace)).toEqual([
       { name: "mcp__docs", description: "产品文档库（管理员批准的外部工具）" },
       { name: "mcp__notes_hub", description: "Search meeting notes（管理员批准的外部工具）" },
+    ]);
+    expect(extensions[1]!.tools!.map(tool => [tool.name, tool.callers, tool.deferred])).toEqual([
+      ["mcp__notes_hub__find", ["model", "tools"], true],
+      ["mcp__notes_hub__find_raw", ["tools"], true],
     ]);
     const adapters = extensions[0]!.tools!;
     expect(adapters.map(adapter => adapter.name.slice(0, -9))).toEqual(["mcp__docs__search_a", "mcp__docs__search_a"]);

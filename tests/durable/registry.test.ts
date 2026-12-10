@@ -154,10 +154,11 @@ describe("Durable group registry", () => {
         expect(durable.prompt.endsWith(`<cwd>\n${resolve(appLayout(group.root).workspace).replace(/\\/g, "/")}\n</cwd>`)).toBe(true);
         expect(durable.prompt).not.toContain("Guidelines:");
         expect(durable.prompt).not.toContain("expert coding assistant");
-        // The Durable engine appends the official codemode section: non-deferred callable tools + declared namespaces, never send tools.
+        // The Durable engine appends the official codemode section: non-text return shapes for offered tools + declared namespaces, never send tools.
         expect(durable.section.startsWith("<codemode>\n")).toBe(true); expect(durable.section.endsWith("</codemode>")).toBe(true);
-        expect(durable.section).toContain("### `read`"); expect(durable.section).not.toContain("send_file");
-        expect(durable.section.includes("## document")).toBe(modules.length > 0);
+        expect(durable.section).toContain("`tools.read()`"); expect(durable.section).not.toContain("### `read`");
+        expect(durable.section).not.toContain("send_file");
+        expect(durable.section.includes("- document_work:")).toBe(modules.length > 0);
         // Deferred document_* tools are discovered on demand, not inlined upfront.
         expect(durable.section).not.toContain("### `document_inspect`");
       } finally { await group.opened.close(); }
@@ -185,9 +186,12 @@ describe("Durable group registry", () => {
         "tool_search", "codemode",
       ]);
       expect(seenBy.tools).not.toContain("document_environment");
-      for (const name of ["read", "bash", "edit", "write", "document_extract", "materials_find", "materials_grep"]) {
-        expect(seenBy.section).toContain(`### \`${name}\``);
+      for (const name of ["read", "bash", "document_extract", "materials_find", "materials_grep"]) {
+        expect(seenBy.section).toContain(`\`tools.${name}()\``);
+        expect(seenBy.section).not.toContain(`### \`${name}\``);
       }
+      expect(seenBy.section).toContain("- document_work:");
+      expect(seenBy.section).toContain("- mcp__crm:");
       expect(seenBy.section).not.toContain("send_image");
       expect(seenBy.section).not.toContain("send_file");
       expect(seenBy.section).not.toContain("tool_search");
@@ -237,8 +241,8 @@ describe("Durable group registry", () => {
       const prompt = await turn(group, alice);
       expect(prompt.prompt).not.toContain(documentWork.prompt);
       expect(prompt.prompt).not.toContain("<skills>");
-      expect(prompt.section).toContain("### `document_extract`");
-      expect(prompt.section).not.toContain("## document");
+      expect(prompt.section).toContain("`tools.document_extract()`");
+      expect(prompt.section).not.toContain("- document_work:");
     } finally { await group.opened.close(); }
   });
 

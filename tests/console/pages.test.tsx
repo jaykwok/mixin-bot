@@ -179,7 +179,7 @@ test("会话：选择空间与成员后按页阅读；用户正文不当 Markdow
   expect(count(".tool-result")).toBe(1);
   expect(text()).toContain("/clear：此后开始新的上下文");
   expect(text()).toContain("系统提示 · 5,000 字 · 段：tools、skills");
-  expect(text()).toContain("此后模型上下文从 #12 起保留");
+  expect(text()).toContain("此后模型上下文从 #12 起保留，更早的记录仍在上方历史中");
 
   click("加载更早的记录");
   await until(() => callsTo("/api/conversation/entries").length === 2, "第二页");

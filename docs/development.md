@@ -8,7 +8,7 @@
 
 ## 工作原理
 
-基于 **Bun + Hono + Pi Durable 1.8.0 引擎**，支持 Windows 原生部署与 Linux / Docker。消息经量子密信开放平台的应用机器人事件 Stream 进入，回复和文件经开放平台接口发出。每个空间（一个群，或所有单聊共用的 `direct`）一个 Durable 数据库（`<空间目录>/durable.sqlite`），空间内每位成员一个对话。下面是任务处理与取消、交付之间的关系：
+基于 **Bun + Hono + Pi Durable 1.9.0 引擎**，支持 Windows 原生部署与 Linux / Docker。消息经量子密信开放平台的应用机器人事件 Stream 进入，回复和文件经开放平台接口发出。每个空间（一个群，或所有单聊共用的 `direct`）一个 Durable 数据库（`<空间目录>/durable.sqlite`），空间内每位成员一个对话。下面是任务处理与取消、交付之间的关系：
 
 ```mermaid
 flowchart TD
@@ -103,7 +103,7 @@ Stream 回调里同步完成字段校验、会话识别、身份查询（`agent.
 
 基础四工具由 `@earendil-works/pi-durable/tools` 原生注册；每次调用从持久身份解析成员并创建独立的 `ExecutionEnv`（`src/durable/member-env.ts`），不共享可变 cwd。`read` 使用 bounded BinaryReader 和官方 `pi-images` 图片处理（`@earendil-works/pi-durable/images/pi-images/node`，独立 worker 线程解码缩放，返回文本或图片内容块），注册表同时挂载官方 `fit-images` 扩展（`@earendil-works/pi-durable/images/fit`）在提交前统一按当前模型限制校验并缩放所有工具返回给模型的图片，以及渐进披露 `tool_search` 扩展（`createToolSearchExtension()`）；bash 的结构化结果使用 `exitCode` / `fullOutputPath`，Windows Git Bash 经 `SHELL_COMMAND_ENV_VAR` 传递脚本避免 argv 截断，超长输出写入服务私有的 `data/state/artifacts/<空间>/<成员>/bash-logs/`。
 
-每个对话都接入 codemode：沿用 Pi 官方 codemode 的脚本运行时和说明文字（[durable/codemode](../src/durable/codemode)，内联预算 `CODEMODE_INLINE_BUDGET = 3000`），不向脚本开放模型目录。六个 `document_*` 加工工具与 MCP 外部工具均注册为 `deferred: true`、`callers: ["model", "tools"]`：默认不占用每轮初始工具列表，单次操作由模型经 `tool_search` 发现后直接调用，多步或批量操作在 `codemode` 脚本中编排调用。`send_file` / `send_image` 只给模型直接调用，脚本拿不到；其余工具两种方式都能调用。原生 `read` 返回文本或图片内容块，官方 Codemode 在脚本值中只提取文本、省略图片块；需要模型查看图片时直接调用 `read`。脚本里的调用走同一套工具包装、路径边界和文档并发上限（解析与加工各同时 2 个）。脚本输出过长时，完整输出和超长的子调用结果写入服务私有的 `data/state/artifacts/<空间>/<成员>/codemode/<任务>-<调用>/`（成员 `bash`/`write` 不可写，仅本人 `read` 可读），不经过共享的系统临时目录。
+每个对话都接入 codemode：沿用 Pi 官方 codemode 的脚本运行时、默认内联预算（`0`，直接提供给模型的工具仅用单行说明非文本返回值）和说明文字（[durable/codemode](../src/durable/codemode)），不向脚本开放模型目录。六个 `document_*` 加工工具与 MCP 外部工具均注册为 `deferred: true`：默认不占用每轮初始工具列表，输入 schema 属性名符合严格 provider 规则的工具同时允许 `["model", "tools"]`（单次操作由模型经 `tool_search` 发现后直接调用，多步或批量操作在 `codemode` 脚本中经 `api()` 发现并编排调用）；含非常规属性名的 MCP 工具按官方 `isMcpInputSchemaDeclarable` 收窄为 `["tools"]`，仅供脚本调用。`send_file` / `send_image` 只给模型直接调用，脚本拿不到；其余工具两种方式都能调用。原生 `read` 返回文本或图片内容块，官方 Codemode 在脚本值中只提取文本、省略图片块；需要模型查看图片时直接调用 `read`。脚本里的调用走同一套工具包装、路径边界和文档并发上限（解析与加工各同时 2 个）。脚本输出过长时，完整输出和超长的子调用结果写入服务私有的 `data/state/artifacts/<空间>/<成员>/codemode/<任务>-<调用>/`（成员 `bash`/`write` 不可写，仅本人 `read` 可读），不经过共享的系统临时目录。
 
 Codemode 的全服务并发上限为 2，由 `CodemodeWorkers` 管理：容量已满时通过 `reserve()` 按 FIFO 排队等待（默认最多排队 32、等待上限 60 秒，支持任务取消与关机即时唤醒），拿到预留名额后再交给单次 `CodemodeSandbox` 的 `acquireWorker()` 同步认领。名额从预留起占用，未启动 worker 时由 `release()` 释放，启动后直到创建失败或 worker 实际退出时才释放；等待退出的已取消 worker 仍占名额。关机时停止准入并拒绝排队中的调用，在应用的统一关机期限内等待在途 worker 退出。
 
@@ -291,7 +291,7 @@ Remove-Item Env:UV_PROJECT_ENVIRONMENT
 
 main 可以领先于最新发布，推到 main 的提交在打标签之前不会成为升级目标。发布时在 CI 通过的提交上建附注标签 `vX.Y.Z` 并发布 Release，同时把 README 和[部署文档](deployment.md)克隆命令里的版本改成新版本（检查会核对它与 `package.json` 一致）。标签发布后不移动、不删除，修正以下一个修订号发布。升级只快进本地 main，所以每个发布都必须是上一个发布的后代；在其他分支上修复并发布的，要合回 main。
 
-七个直接 Pi 依赖（含 `pi-schema`）精确锁为 1.8.0，内部包使用官方精确依赖和 Bun 锁文件，不重复设置 Pi overrides，也不打补丁。请求门（[door.ts](../src/durable/door.ts)）按官方随每次生成与压缩请求传入的 `sessionId`（会话的 `pi.provider`）找到会话和成员：映射只取成员目录、会话身份与 `pi.provider` 三者一致的已提交数据，空间开启时在恢复调度前载入，新建成员会话提交后登记，遇到未知 `sessionId` 重读一次，仍未知或被两个会话占用则不发送；分叉不继承身份，没有发送资格；辅助模型的分类与生图请求也会由门透传该已验证的 `sessionId`。门在最后一次同步检查（取消、关闭、总时限、待执行控制命令）之后直接交给 provider，中间没有 await；凭证解析等异步步骤都在检查之前。门本身不写记录，用量由 Durable 记入 `pi.usage`。升级 Pi 时需要重新验证 `sessionId` 仍随生成与压缩请求传入，以及取消、恢复语义。
+七个直接 Pi 依赖（含 `pi-schema`）精确锁为 1.9.0，内部包使用官方精确依赖和 Bun 锁文件，不重复设置 Pi overrides，也不打补丁。请求门（[door.ts](../src/durable/door.ts)）按官方随每次生成与压缩请求传入的 `sessionId`（会话的 `pi.provider`）找到会话和成员：映射只取成员目录、会话身份与 `pi.provider` 三者一致的已提交数据，空间开启时在恢复调度前载入，新建成员会话提交后登记，遇到未知 `sessionId` 重读一次，仍未知或被两个会话占用则不发送；分叉不继承身份，没有发送资格；辅助模型的分类与生图请求也会由门透传该已验证的 `sessionId`。门在最后一次同步检查（取消、关闭、总时限、待执行控制命令）之后直接交给 provider，中间没有 await；凭证解析等异步步骤都在检查之前。门本身不写记录，用量由 Durable 记入 `pi.usage`。升级 Pi 时需要重新验证 `sessionId` 仍随生成与压缩请求传入，以及取消、恢复语义。
 
 会话库只接受 Durable SQLite schema 3：`src/durable/schema-gate.ts` 在官方打开（会自动升级旧 schema）之前只读核对，服务、离线维护和诊断快照共用。Durable 的退避重试、压缩重试和延迟轮询是 `sleeping` 任务，`src/durable/task-states.ts` 把它列为未完成工作（发现、闲置回收、结果回收和维护预览都据此保护）；看门狗按 `pi.live` 的 retry／deferred 判断，不把它当作模型无进展；它读的是 Session 内存里的进度，流式进度最多晚 `persistWithinMs` 才写入会话库，不影响判断。运行设置显式写明 `afterFailedRun: "keep"`（成员工作者一次只提交一条，失败由服务自己答复）和 `restartLimit` 5：连续因崩溃中断且没有进展的任务到限即结束（工具调用得到错误结果，运行以 `restart_limit` 结束）；模型回答途中服务异常停止算一次失败的尝试，重试用完时运行以 `interrupted` 结束。两种情况 Durable 都报告 `task_interrupted`，写入服务日志并记为关注项；成员收到按 `pi.live.runFailure` 的原因和说明写的失败答复，下一条消息照常处理。按模型的压缩预算作为 Durable 原生 `modelOverrides` 传入，后台阈值按各模型窗口算好显式给出。
 

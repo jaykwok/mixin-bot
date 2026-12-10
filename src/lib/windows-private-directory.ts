@@ -13,6 +13,7 @@ const SDDL_REVISION_1 = 1;
 const SE_FILE_OBJECT = 1;
 const OWNER_SECURITY_INFORMATION = 0x0000_0001;
 const DACL_SECURITY_INFORMATION = 0x0000_0004;
+const PROTECTED_DACL_SECURITY_INFORMATION = 0x8000_0000;
 const SE_DACL_PROTECTED = 0x1000;
 const ACL_SIZE_INFORMATION = 2;
 const ACCESS_ALLOWED_ACE_TYPE = 0;
@@ -42,6 +43,14 @@ function loadNative() {
     ConvertStringSecurityDescriptorToSecurityDescriptorW: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
     GetNamedSecurityInfoW: {
       args: [FFIType.ptr, FFIType.i32, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr],
+      returns: FFIType.u32,
+    },
+    GetSecurityDescriptorDacl: {
+      args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr],
+      returns: FFIType.i32,
+    },
+    SetNamedSecurityInfoW: {
+      args: [FFIType.ptr, FFIType.i32, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr],
       returns: FFIType.u32,
     },
     GetSecurityDescriptorControl: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
@@ -294,4 +303,42 @@ export function windowsPrivateOwner(dir: string): string {
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   assertWindowsAcl(snapshot, resolved, recorded);
   return snapshot.currentSid;
+}
+
+/**
+ * Replace an existing non-reparse Windows file or directory's DACL with a protected DACL granting full control only to
+ * the current user, Administrators, and SYSTEM (matching Protect-ProjectSecretPath).
+ */
+export function protectWindowsPrivatePath(targetPath: string): void {
+  const { kernel32, advapi32 } = win();
+  const nativePath = toNativePath(resolve(targetPath));
+  const attrs = kernel32.GetFileAttributesW(ptr(utf16(nativePath)));
+  if (attrs === INVALID_FILE_ATTRIBUTES) throw new Error(`GetFileAttributesW failed (${kernel32.GetLastError()})`);
+  if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) !== 0) throw new Error("私有路径不能是符号链接或挂载点");
+  const isDir = (attrs & FILE_ATTRIBUTE_DIRECTORY) !== 0;
+  const flags = isDir ? "OICI" : "";
+  const sid = currentUserSid();
+  const allowed = [...new Set([sid, ADMIN, SYSTEM])];
+  const sddl = `D:P` + allowed.map(who => `(A;${flags};FA;;;${who})`).join("");
+  const sdOut = new BigUint64Array(1);
+  if (!advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(ptr(utf16(sddl)), SDDL_REVISION_1, ptr(sdOut), null)) {
+    throw new Error(`ConvertStringSecurityDescriptorToSecurityDescriptorW failed (${kernel32.GetLastError()})`);
+  }
+  const sdPtr = readPtr(sdOut);
+  if (!sdPtr) throw new Error("ConvertStringSecurityDescriptorToSecurityDescriptorW returned null");
+  try {
+    const present = new Int32Array(1), defaulted = new Int32Array(1), daclOut = new BigUint64Array(1);
+    if (!advapi32.GetSecurityDescriptorDacl(sdPtr, ptr(present), ptr(daclOut), ptr(defaulted)) || !present[0]) {
+      throw new Error(`GetSecurityDescriptorDacl failed (${kernel32.GetLastError()})`);
+    }
+    const daclPtr = readPtr(daclOut);
+    if (!daclPtr) throw new Error("GetSecurityDescriptorDacl returned null");
+    const status = advapi32.SetNamedSecurityInfoW(
+      ptr(utf16(nativePath)), SE_FILE_OBJECT, (DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION) >>> 0,
+      null, null, daclPtr, null,
+    );
+    if (status !== 0) throw new Error(`SetNamedSecurityInfoW failed (${status})`);
+  } finally {
+    kernel32.LocalFree(sdPtr);
+  }
 }

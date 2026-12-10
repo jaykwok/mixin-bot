@@ -89,7 +89,9 @@ export function parseReadOp(body: unknown): ReadOp {
       limit: limit(b.limit, READ_LIMITS.boundaries, "limit") };
     case "search": {
       const text = typeof b.text === "string" ? b.text : fail("text 必须是字符串");
-      if (!text.trim() || text.length > READ_LIMITS.searchText) fail(`搜索内容须为 1–${READ_LIMITS.searchText} 个字符`);
+      if (text.length > READ_LIMITS.searchText || ![...text.matchAll(/"([^"]*)"|(\S+)/g)].some(m => (m[1] ?? m[2] ?? "").trim())) {
+        fail(`搜索内容须为 1–${READ_LIMITS.searchText} 个字符`);
+      }
       const kinds = b.kinds === null || b.kinds === undefined ? null
         : Array.isArray(b.kinds) && b.kinds.length > 0 && b.kinds.every(kind => (SEARCH_KINDS as readonly unknown[]).includes(kind))
           ? [...new Set(b.kinds as SearchKind[])] : fail(`kinds 必须是 ${SEARCH_KINDS.join("、")} 中的若干项`);

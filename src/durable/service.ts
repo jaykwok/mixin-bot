@@ -47,6 +47,8 @@ import { type AbortReason, RunCapacity, RunWatchdog, taskNumber } from "./watchd
 
 const queueFull = (limit: number) => `你已经有 ${limit} 条消息在排队，这条没有收下，请过一会儿再发。`;
 const ACKNOWLEDGED = "收到，正在处理。等得久的话可以发 /status 看进度。";
+const SLOW_NOTICE = "正在处理，请稍候（可发 /status 查看进度，或 /stop 取消）。";
+const COMPACTING_NOTICE = "📦 正在整理上下文，完成后会通知你。";
 const CAPACITY_FULL = "⚠️ 现在处理不过来，这条消息没有收下，也不会自动处理，请过一会儿再发。";
 const SEEN_LIMIT = 20_000;
 
@@ -62,7 +64,7 @@ export interface DurableServiceOptions {
   attachments?: { source: AttachmentSource; limits?: Partial<AttachmentLimits> };
   auxiliary?: AuxiliaryConfig; mcp?: McpTools; venvDir?: string;
   limits: Omit<ServiceLimits, "activeRequests" | "queue" | "heartbeatMs" | "resultRetentionMs" | "memberIdleMs" | "deliveryRetryMs" | "deliveryWindowMs" | "slowOpenMs"> & Partial<ServiceLimits>;
-  closeout?: CloseoutTiming; acknowledge?: { idleMs: number }; stateDb?: Database;
+  closeout?: CloseoutTiming; acknowledge?: { idleMs: number }; slowNoticeMs?: number; stateDb?: Database;
   extensions?: (scope: Scope) => readonly Extension[];
   memberExtensions?: { install(scope: Scope): readonly Extension[]; selected(scope: Scope, phone: string): readonly string[] };
   unanswered?: (request: { scope: Scope; phone: string; message: { msgUid: string; text: string; receivedAt: number } }) => Promise<string | undefined>;
@@ -111,6 +113,7 @@ export class DurableService {
   readonly #background = new Set<Promise<unknown>>();
   readonly #capacity: RunCapacity;
   readonly #seen = new Set<string>();
+  readonly #slowNotified = new Set<string>();
   readonly #downloads?: AttachmentDownloads;
   readonly #attachmentWaits = new Map<string, number>();
   readonly #attention = new Attention();
@@ -385,7 +388,12 @@ export class DurableService {
       const { handle, queued } = await admission;
       try {
         if (queued === undefined) return "";
-        reply = await settleManualCompaction(handle.harness, queued, this.#context);
+        const compactTimer = setTimeout(() => {
+          if (!this.#closing.signal.aborted) this.#track(this.#delivery.notify(context, COMPACTING_NOTICE));
+        }, 800);
+        compactTimer.unref?.();
+        try { reply = await settleManualCompaction(handle.harness, queued, this.#context); }
+        finally { clearTimeout(compactTimer); }
         await this.#maintainer.syncStats(handle.harness, member);
       } finally { handle.release(); }
     } else if (command === "/status") {
@@ -577,6 +585,17 @@ export class DurableService {
           if (head.cancelled !== true && member.gate !== undefined) continue;
           const { promise: started, resolve: startedDone } = Promise.withResolvers<void>();
           member.starting = started;
+          const slowMs = this.#options.slowNoticeMs;
+          let slowReply: ReplyContext | undefined;
+          const slowTimer = slowMs !== undefined && slowMs > 0 && head.cancelled !== true && !this.#slowNotified.has(head.requestId)
+            ? setTimeout(() => {
+              if (!slowReply || this.#closing.signal.aborted || member.gate !== undefined) return;
+              if (this.#slowNotified.size >= SEEN_LIMIT) this.#slowNotified.delete(this.#slowNotified.values().next().value!);
+              this.#slowNotified.add(head.requestId);
+              this.#track(this.#delivery.notify(slowReply, SLOW_NOTICE));
+            }, slowMs)
+            : undefined;
+          slowTimer?.unref?.();
           try {
             const item = head;
             await this.#delivery.processInboxItem({
@@ -585,10 +604,13 @@ export class DurableService {
               watchdog: this.#watchdog, limits: this.#limits,
               contextWindow: this.#options.selection.model.contextWindow,
               closeout: this.#options.closeout, unanswered: this.#options.unanswered,
-              buildInput: (records) => buildRequestContent({
-                layout: this.#options.layout, model: this.#options.selection.model,
-                scope: member.scope, phone: member.phone, records, item, signal: this.#closing.signal,
-              }),
+              buildInput: (records) => {
+                slowReply = records.requests[item.requestId]?.reply;
+                return buildRequestContent({
+                  layout: this.#options.layout, model: this.#options.selection.model,
+                  scope: member.scope, phone: member.phone, records, item, signal: this.#closing.signal,
+                });
+              },
               closeItem: (conversationId, requestId, outcome) => this.#close(harness, member, conversationId, requestId, outcome),
               syncStats: () => this.#maintainer.syncStats(harness, member),
               log: (line) => this.#log(line),
@@ -596,6 +618,7 @@ export class DurableService {
             member.workProgress++;
             member.workerRetry = undefined;
           } finally {
+            clearTimeout(slowTimer);
             if (member.current?.requestId === head.requestId) member.current = undefined;
             this.#attachmentWaits.delete(head.requestId);
             clearRunning(member.scope, member.phone, taskNumber(head.requestId));

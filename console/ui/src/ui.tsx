@@ -244,7 +244,7 @@ export function Dialog({ title, icon, onClose, children, footer, size, header, c
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); return; }
     if (event.key !== "Tab" || !box.current) return;
     // Keep Tab inside the dialog.
-    const focusable = [...box.current.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), select, textarea, a[href], [tabindex='0']")];
+    const focusable = [...box.current.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex='0']")];
     if (!focusable.length) return;
     const first = focusable[0]!, last = focusable.at(-1)!;
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }

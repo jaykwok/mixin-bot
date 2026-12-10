@@ -41,6 +41,7 @@ export const SETTINGS_FILES: readonly SettingsFile[] = [
   { path: "data/config/task-deployment.json", writers: ["deployment"], secret: false, check: "Linux task isolation: the Docker host reads it", required: false, snapshot: ALL },
   { path: "data/config/materials-ignore.txt", writers: ["operator", "console"], secret: false, check: "none: the materials index reads it as exclusion rules", required: false, snapshot: ALL },
   { path: "data/runtime/pi/settings.json", writers: ["pi"], secret: false, check: "resolveModelSelection", required: true, snapshot: ALL },
+  { path: "data/runtime/pi/auth.json", writers: ["pi", "configuration", "console"], secret: true, check: "Pi credential store (AuthStorage); may be absent", required: false, snapshot: [] },
   { path: "data/runtime/models-store.json", writers: ["pi"], secret: false, check: "Pi catalogue cache; may be absent", required: false, snapshot: ALL },
   { path: "data/runtime/bot-launcher.ps1", writers: ["deployment"], secret: false, check: "none: generated from the recorded tools", required: false, snapshot: ["windows"] },
   { path: "data/state/bot-port", writers: ["deployment"], secret: false, check: "port syntax, read by the entries and the core", required: false, snapshot: ALL },

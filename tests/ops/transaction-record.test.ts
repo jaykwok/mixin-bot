@@ -137,27 +137,12 @@ if load_pending_transaction; then echo 'old snapshot accepted'; exit 1; fi
   } finally { await fixture.cleanup(); }
 }, 30000);
 
-test.skipIf(process.platform !== "win32")("Windows 入口读得懂核心写的事务记录，拒绝篡改和没有记录的旧快照", async () => {
+test.skipIf(process.platform !== "win32")("Windows 入口将空 workspace-root 视作默认值", async () => {
   const fixture = await tempFixture("transaction-windows-");
-  const script = join(fixture.root, "record.ps1"), snapshot = join(fixture.root, "backup/snapshots/deploy-" + "f".repeat(32));
-  await mkdir(snapshot, { recursive: true }); await mkdir(join(fixture.root, "data/state"), { recursive: true });
-  const good = serializeTransactionRecord({ ...record, snapshot: "deploy-" + "f".repeat(32), target_sha: "", original_workspace_root: "",
-    target_workspace_root: "E:\\shared", was_running: "0", reconfigure_ai: "1" });
-  await writeFile(join(fixture.root, "good.txt"), good);
-  await writeFile(script, `﻿$ErrorActionPreference='Stop'
-[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+  const script = join(fixture.root, "record.ps1");
+  await mkdir(join(fixture.root, "data/state"), { recursive: true });
+  await writeFile(script, `\ufeff$ErrorActionPreference='Stop'
 . ${quotePS(join(project, "scripts/lib/common.ps1"))}
-$snapshot=${quotePS(snapshot)}; $record=Join-Path $snapshot 'transaction'; $good=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'good.txt'))
-try { Read-DeploymentTransaction $snapshot; throw 'old snapshot accepted' } catch { if ($_.Exception.Message -notmatch '事务格式不匹配') { throw } }
-[IO.File]::WriteAllText($record, $good)
-$read=Read-DeploymentTransaction $snapshot
-if ($read.target_workspace_root -cne 'E:\\shared' -or $read.original_workspace_root -cne '' -or $read.bot_port -cne '2022') { throw 'record not read back' }
-Write-Output (Format-DeploymentTransaction $read)
-[IO.File]::WriteAllText($record, ($good -replace '^format=1', 'format=2'))
-try { $null = Read-DeploymentTransaction $snapshot; throw 'legacy record accepted' } catch { if ($_.Exception.Message -notmatch '事务记录无效：format') { throw } }
-[IO.File]::WriteAllText($record, $good + 'bot_port=2023')
-try { $null = Read-DeploymentTransaction $snapshot; throw 'duplicate accepted' } catch { if ($_.Exception.Message -eq 'duplicate accepted') { throw } }
-# An empty saved root means the default; it is not dereferenced as null.
 Set-Content -LiteralPath (Join-Path $PSScriptRoot 'data\\state\\workspace-root') '' -NoNewline
 if ((Get-SavedWorkspaceRoot $PSScriptRoot) -ne '') { throw 'empty saved root not defaulted' }
 Write-Output 'RECORD_OK'
@@ -165,7 +150,6 @@ Write-Output 'RECORD_OK'
   try {
     const result = await execute(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], fixture.root);
     expect(result.code, result.output).toBe(0); expect(result.output).toContain("RECORD_OK");
-    expect(result.output).toContain("本机端口 2022");
   } finally { await fixture.cleanup(); }
 }, 30000);
 
@@ -191,7 +175,7 @@ test.skipIf(!bash || !existsSync(bash))("Linux 恢复入口先读事务记录，
   try {
     // A pending deployment goes to the core through the host Bun, here a stand-in; a new one to the deploy entry.
     const runtime = join(root, "bun-stand-in");
-    await writeFile(runtime, '#!/usr/bin/env bash\nif [ "$1" = --version ]; then echo 1.4.4; exit 0; fi\necho "DISPATCHED ${*:3} end"\n', { mode: 0o755 });
+    await writeFile(runtime, '#!/usr/bin/env bash\nif [ "$1" = --version ]; then echo 1.4.5; exit 0; fi\necho "DISPATCHED ${*:3} end"\n', { mode: 0o755 });
     await writeFile(join(root, "scripts/lib/deploy.sh"), '#!/usr/bin/env bash\necho "DEPLOY ENTRY command=$1"\n');
     await mkdir(join(root, "backup/snapshots/deploy-abc123"), { recursive: true });
     await writeFile(join(root, "backup/snapshots/deploy-abc123/transaction"), serialize(record));

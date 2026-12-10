@@ -269,7 +269,7 @@ export function createApp(options: AppOptions): Hono {
     });
   pushRoute("list", (push, body, c) => {
     const group = body.group ?? null, before = body.before === undefined || body.before === null ? null : cursor(body.before), limit = body.limit ?? 50;
-    if (group !== null && !(typeof group === "string" && group in PUSH_GROUPS)) fail("group 无效");
+    if (group !== null && !(typeof group === "string" && Object.hasOwn(PUSH_GROUPS, group))) fail("group 无效");
     if (!(typeof limit === "number" && Number.isSafeInteger(limit) && limit >= 1 && limit <= 100)) fail("limit 超出范围 1–100");
     return c.json({ status: "ok", ...push.list({ group: group as PushGroup | null, before, limit: limit as number }) });
   });

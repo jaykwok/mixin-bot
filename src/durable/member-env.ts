@@ -1,7 +1,7 @@
 // Per-invocation filesystem capability and supervised shell for Durable's native tools.
 import { randomUUID } from "node:crypto";
 import { type FileHandle, lstat, mkdir, open, realpath, unlink } from "node:fs/promises";
-import { dirname, join, resolve, win32 } from "node:path";
+import { dirname, join, relative, resolve, win32 } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { err, ok, ExecutionError, FileError, StreamDecoder, type ExecutionEnv, type ShellExecOptions, type Result, type ShellExecResult } from "@earendil-works/pi-durable/env";
@@ -106,23 +106,21 @@ class AllowedPathGuard {
   async writable(path: string): Promise<string> {
     const target = resolve(path);
     await this.refuseManagement(target);
-    this.assertWritable(target);
     let cursor = target;
 
     while (true) {
       try {
         const info = await lstat(cursor);
-        if (info.isSymbolicLink()) {
-          const canonical = await realpath(cursor).catch(() => null);
-          if (!canonical) throw new Error(`拒绝写入悬空符号链接: ${path}`);
-          await this.refuseManagement(canonical);
-          this.assertWritable(canonical);
-          return target;
-        }
-        const canonical = await realpath(cursor);
-        await this.refuseManagement(canonical);
-        this.assertWritable(canonical);
-        return target;
+        const canonical = info.isSymbolicLink()
+          ? await realpath(cursor).catch(() => null)
+          : await realpath(cursor);
+        if (!canonical) throw new Error(`拒绝写入悬空符号链接: ${path}`);
+        this.assertInside(canonical);
+        const suffix = relative(cursor, target);
+        const resolved = suffix ? join(canonical, suffix) : canonical;
+        await this.refuseManagement(resolved);
+        this.assertWritable(resolved);
+        return resolved;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         const parent = dirname(cursor);

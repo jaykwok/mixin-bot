@@ -9,7 +9,8 @@
 //   Once no card is pending the push is `open`.
 // - Clicks come back over the event stream with the card's ID; the first click gives the card's ID, after which the
 //   service updates the card whenever the recipient's state changes.
-// - Replies (mode `reply`) have no buttons. The recipient writes to the bot as always; the conversation's model sees the
+// - Replies (mode `reply`) show only 「已收到」 until acknowledged or replied (in groups it stays to count clicks);
+//   submitting the reply itself has no button. The recipient writes to the bot as always; the conversation's model sees the
 //   live pushes in the tail of its requests (`pending`) and calls push_reply when the message answers one. `reply` then
 //   records the member's message word for word (the request's text and the attachments it bound, or an earlier message
 //   identified by `msgUid` or `quote`: the texts of recipients are kept a day for that, `directText` / `groupText`), adds to the reply,
@@ -35,7 +36,7 @@
 // learn of a live push the next time they @-mention the bot.
 //
 // Lookup (directory_lookup): a pusher, or a recipient of a live push, finds people in the synced address book by part of
-// the name, phone or department, with their full phones and departments.
+// the name, phone or department, with their masked phone tails, caller-scoped opaque handles and departments.
 //
 // Files (push_prepare's attachments): the service copies them when the push is prepared (data/state/push-files/<push>),
 // so what the pusher confirmed is what goes out. Each recipient gets them as file messages ahead of the card, in the same
@@ -265,6 +266,16 @@ const sameName = (a: string, b: string) => compactName(a) === compactName(b);
 const chars = (text: string) => [...text].length;
 const truncate = (text: string, max: number) => chars(text) > max ? [...text].slice(0, max).join("") + "…" : text;
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+/** First non-blank trimmed display name, else a masked tail placeholder (never a raw phone). */
+const displayName = (phone: string, ...candidates: (string | undefined)[]): string => {
+  for (const candidate of candidates) {
+    const trimmed = candidate?.trim();
+    if (trimmed) return trimmed;
+  }
+  return `成员（尾号 ${phoneTail(phone)}）`;
+};
+const NON_PUSHER_LOOKUP_LIMIT = 20;
+const LOOKUP_REF_CALLERS = 500, LOOKUP_REF_PER_CALLER = 2000;
 /** Text to go between 「 and 」 in a note: its own corner brackets become the double ones, so it cannot end the quotation. */
 const quoted = (text: string) => text.replaceAll("「", "『").replaceAll("」", "』");
 /** A note's part on the push's files; `to`: they went to this recipient as file messages. */
@@ -352,6 +363,8 @@ export class PushService {
   readonly #work = new Set<Promise<unknown>>();
   readonly #refreshing = new Map<string, { again: boolean }>();
   readonly #clicks = new Set<string>();
+  /** Per caller phone: bidirectional bounded map between opaque `ref_...` handles from `lookupResult` and real phones. */
+  readonly #lookupRefs = new Map<string, { toPhone: Map<string, string>; toRef: Map<string, string> }>();
   readonly #progressAt = new Map<string, number>();
   /** When each group's "last @-mentioned" time was last written. */
   readonly #seenAt = new Map<string, number>();
@@ -580,7 +593,7 @@ export class PushService {
       problems.push(`一次最多推送 ${limits.recipients} 人，现在是 ${reachText(reachOf(people))}${reachOf(people).groups ? "（一个群算一人）" : ""}`);
     }
     // The pusher gets the summary anyway.
-    const cc = this.#checkPeople(input.cc ?? [], "抄送人", problems).filter(person => person.phone !== caller.phone);
+    const cc = this.#checkPeople(input.cc ?? [], "抄送人", problems, undefined, caller.phone).filter(person => person.phone !== caller.phone);
     if (cc.length > limits.cc) problems.push(`抄送人最多 ${limits.cc} 个`);
     const attachments = input.attachments ?? [];
     if (attachments.length > limits.files) problems.push(`附件最多 ${limits.files} 个，现在是 ${attachments.length} 个`);
@@ -592,7 +605,7 @@ export class PushService {
     if (problems.length || !people.length) throw new PushRefused(`推送未准备：\n- ${[...problems, ...unmatched.map(each => each.why)].join("\n- ")}`);
     this.#checkLimit(role, now);
     const pusher = this.#directory.byPhone(caller.phone);
-    const push = this.#newPush({ pusher: caller.phone, pusherName: pusher?.name ?? caller.reply.name ?? caller.phone, pusherIm: pusher?.unionId ?? caller.reply.receiveId,
+    const push = this.#newPush({ pusher: caller.phone, pusherName: displayName(caller.phone, pusher?.name, caller.reply.name), pusherIm: pusher?.unionId ?? caller.reply.receiveId,
       subject, body, mode: input.mode, options, deadline, defaultDeadline, target, cc: cc.map(({ phone, name }) => ({ phone, name })), remind: input.remind !== false, files: [], fields });
     const earlier = this.#store.pushesOf(caller.phone, 50).filter(each => each.state === "preview" && !each.target.of).length;
     let outcome;
@@ -732,9 +745,16 @@ export class PushService {
    * With `fields`, each person has their values for them.
    */
   #checkTarget(role: PushRole, input: PrepareInput, fields: readonly string[], problems: string[], unmatched: Unmatched[]): PushTarget {
-    const people = this.#checkPeople(input.recipients ?? [], "对象", problems, unmatched);
-    const given = new Map((input.recipients ?? []).map(entry => [String(entry?.phone ?? "").replace(/[\s-]/g, ""), (entry?.values ?? []).map(value => oneLine(String(value ?? "")))]));
-    if (!fields.length && [...given.values()].some(values => values.length)) problems.push("给了每人的内容（values），却没有写栏目名（fields）");
+    const people = this.#checkPeople(input.recipients ?? [], "对象", problems, unmatched, role.phone);
+    const given = new Map<string, string[]>();
+    let hasValues = false;
+    for (const entry of input.recipients ?? []) {
+      const values = (entry?.values ?? []).map(value => oneLine(String(value ?? "")));
+      if (values.length) hasValues = true;
+      const { phone } = this.#resolvePhone(role.phone, String(entry?.phone ?? ""));
+      if (phone) given.set(phone, values);
+    }
+    if (!fields.length && hasValues) problems.push("给了每人的内容（values），却没有写栏目名（fields）");
     const incomplete = !fields.length ? [] : people.filter(person => given.get(person.phone)?.length !== fields.length || given.get(person.phone)!.some(value => !value));
     if (incomplete.length) {
       problems.push(`每人的内容要有 ${fields.length} 项，依次对应 ${fields.join("、")}，不能空着；这些人不全：${incomplete.slice(0, 10).map(person => person.name).join("、")}${incomplete.length > 10 ? ` 等 ${incomplete.length} 人` : ""}`);
@@ -820,18 +840,55 @@ export class PushService {
     return [...[...list.values()].map(person => ({ ...personReached(person), ...(values.get(person.phone) ? { values: values.get(person.phone)! } : {}) })), ...groups];
   }
 
+  /** Return a caller-scoped opaque `ref_...` handle mapped in memory to `targetPhone`. */
+  #issueRef(caller: string, targetPhone: string): string {
+    let bucket = this.#lookupRefs.get(caller);
+    if (!bucket) {
+      if (this.#lookupRefs.size >= LOOKUP_REF_CALLERS) this.#lookupRefs.delete(this.#lookupRefs.keys().next().value!);
+      bucket = { toPhone: new Map(), toRef: new Map() };
+      this.#lookupRefs.set(caller, bucket);
+    }
+    const existing = bucket.toRef.get(targetPhone);
+    if (existing) return existing;
+    if (bucket.toPhone.size >= LOOKUP_REF_PER_CALLER) {
+      const oldest = bucket.toPhone.keys().next().value!;
+      bucket.toRef.delete(bucket.toPhone.get(oldest)!);
+      bucket.toPhone.delete(oldest);
+    }
+    let ref: string;
+    do { ref = `ref_${randomBytes(4).toString("hex")}`; } while (bucket.toPhone.has(ref));
+    bucket.toPhone.set(ref, targetPhone);
+    bucket.toRef.set(targetPhone, ref);
+    return ref;
+  }
+
+  /** Resolve either a caller-scoped `ref_...` lookup handle or a raw phone string. */
+  #resolvePhone(caller: string | undefined, raw: string): { phone: string; ref: boolean; expired: boolean } {
+    const trimmed = raw.trim();
+    if (/^ref_/i.test(trimmed)) {
+      const mapped = caller ? this.#lookupRefs.get(caller)?.toPhone.get(trimmed.toLowerCase()) : undefined;
+      return mapped ? { phone: mapped, ref: true, expired: false } : { phone: "", ref: true, expired: true };
+    }
+    return { phone: trimmed.replace(/[\s-]/g, ""), ref: false, expired: false };
+  }
+
   /**
    * The people of `list` as the address book has them. One that is not there as named is a problem, or with `unmatched`
    * is left out and listed there.
    */
-  #checkPeople(list: readonly { name: string; phone: string }[], label: string, problems: string[], unmatched?: Unmatched[]): (Person & { unionId: string })[] {
+  #checkPeople(list: readonly { name: string; phone: string }[], label: string, problems: string[], unmatched?: Unmatched[], caller?: string): (Person & { unionId: string })[] {
     const people = new Map<string, Person & { unionId: string }>();
     for (const entry of list) {
-      const phone = String(entry?.phone ?? "").replace(/[\s-]/g, ""), name = oneLine(String(entry?.name ?? ""));
+      const trimmed = String(entry?.phone ?? "").trim(), name = oneLine(String(entry?.name ?? ""));
+      const { phone, ref, expired } = this.#resolvePhone(caller, trimmed);
       const found = phone ? this.#directory.byPhone(phone) : undefined;
-      const why = !phone ? `${label}「${name || "（无姓名）"}」缺少手机号`
-        : !found ? `${label} ${name || ""}（${phone}）不在机器人同步的通讯录范围内`
-        : name && !sameName(name, found.name) ? `${label}手机号 ${phone} 在通讯录里是「${found.name}」，与「${name}」不符` : undefined;
+      const shown = ref ? `尾号 ${phoneTail(phone)}` : phone;
+      const why = expired ? `${label} ${name || ""}（${trimmed}）的查询编号已失效，请重新用 directory_lookup 查询`
+        : !phone ? `${label}「${name || "（无姓名）"}」缺少手机号`
+        : !found ? `${label} ${name || ""}（${shown}）不在机器人同步的通讯录范围内`
+        : name && !sameName(name, found.name)
+          ? (ref ? `${label} ${trimmed}（${shown}）在通讯录里是「${found.name}」，与「${name}」不符` : `${label}手机号 ${phone} 在通讯录里是「${found.name}」，与「${name}」不符`)
+          : undefined;
       if (why === undefined) people.set(phone, { phone, name: found!.name, unionId: found!.unionId });
       else if (unmatched) unmatched.push({ who: `${name || "（无姓名）"}${phone ? `（尾号 ${phoneTail(phone)}）` : ""}`, why });
       else problems.push(why);
@@ -950,8 +1007,8 @@ export class PushService {
   /**
    * People in the synced address book, for a pusher or a recipient of a live push: by part of a name (several names are
    * looked up one by one), by phone, or in a department (with its sub-departments unless `children` is false); given
-   * together they narrow down. Each comes with the full phone and the departments, at most `lookup` of them. The
-   * model's answer.
+   * together they narrow down. Non-pushers must include a name or phone and are capped at 20 results. Each match carries
+   * only the masked phone tail and a caller-scoped opaque handle (`ref_...`), never the raw full phone.
    */
   lookup(phone: string, input: LookupInput): string {
     return this.lookupResult(phone, input).text;
@@ -961,16 +1018,18 @@ export class PushService {
   lookupResult(phone: string, input: LookupInput): {
     text: string;
     department?: { path: string; children: boolean; subdepartments: string[] };
-    matches: { name: string; phone: string; departments: string[] }[];
+    matches: { name: string; phoneTail: string; ref: string; departments: string[] }[];
     truncated: boolean;
   } {
-    if (!this.isPusher(phone) && !this.#store.reached(phone).length) throw new PushRefused("查通讯录是给推送人和收到推送的人用的，这位成员现在两样都不是。");
+    const pusher = this.isPusher(phone);
+    if (!pusher && !this.#store.reached(phone).length) throw new PushRefused("查通讯录是给推送人和收到推送的人用的，这位成员现在两样都不是。");
     const tree = this.#directory.departments;
     // Each name once, as it was first written.
     const names = new Map<string, string>();
     for (const name of input.names ?? []) if (compactName(String(name ?? "")) && !names.has(compactName(String(name)))) names.set(compactName(String(name)), oneLine(String(name)));
     const number = (input.phone ?? "").replace(/[\s-]/g, ""), department = oneLine(input.department ?? "");
     if (!names.size && !number && !department) throw new PushRefused("请给出姓名（可以只写其中几个字）、手机号或部门，至少一项。");
+    if (!pusher && !names.size && !number) throw new PushRefused("请提供要查找的姓名或手机号（可同时加上部门缩小范围）。");
     if (names.size > this.#limits.lookupNames) throw new PushRefused(`一次最多查 ${this.#limits.lookupNames} 个名字，请分几次查。`);
     const lines: string[] = [];
     let people: readonly DirectoryIdentity[];
@@ -981,16 +1040,17 @@ export class PushService {
       if (!matches.length) return { text: `找不到部门「${department}」${similar.length ? `，是不是：${similar.map(each => each.path).join("、")}` : ""}。`, matches: [], truncated: false };
       if (matches.length > 1) return { text: `有 ${matches.length} 个部门叫「${department}」，请用完整路径再查：${matches.map(each => each.path).join("；")}。`, matches: [], truncated: false };
       const found = matches[0]!, children = input.children !== false;
-      const below = tree.all().filter(each => each.parent === found.id).map(each => each.name);
+      const below = pusher ? tree.all().filter(each => each.parent === found.id).map(each => each.name) : [];
       deptInfo = { path: found.path, children, subdepartments: below.slice(0, 30) };
       lines.push(`部门 ${found.path}（${children ? "含下级" : "不含下级"}）`
-        + (below.length ? `，下级部门：${below.slice(0, 30).join("、")}${below.length > 30 ? ` 等 ${below.length} 个` : ""}` : "，没有下级部门"));
+        + (!pusher ? "" : below.length ? `，下级部门：${below.slice(0, 30).join("、")}${below.length > 30 ? ` 等 ${below.length} 个` : ""}` : "，没有下级部门"));
       people = tree.members([found.id], children);
     } else people = number ? [this.#directory.byPhone(number)].filter(person => person !== undefined) : tree.everyone();
     const pool = people.filter(person => !number || person.phone === number);
     // One list, or one per name; the names share what an answer may list.
-    const several = names.size > 1, limit = several ? Math.max(5, Math.floor(this.#limits.lookup / names.size)) : this.#limits.lookup;
-    const matchedPeople = new Map<string, { name: string; phone: string; departments: string[] }>();
+    const cap = pusher ? this.#limits.lookup : Math.min(this.#limits.lookup, NON_PUSHER_LOOKUP_LIMIT);
+    const several = names.size > 1, limit = several ? Math.max(pusher ? 5 : 1, Math.floor(cap / names.size)) : cap;
+    const matchedPeople = new Map<string, { name: string; phoneTail: string; ref: string; departments: string[] }>();
     let truncated = false;
     for (const [key, asked] of names.size ? names : [["", ""] as const]) {
       const matched = pool.filter(person => !key || compactName(person.name).includes(key)), head = several ? `「${asked}」` : "";
@@ -1001,9 +1061,9 @@ export class PushService {
         : several ? `${head}找到 ${matched.length} 人，只列出前 ${limit} 人；把名字写全或加上部门可以缩小范围：`
         : `找到 ${matched.length} 人，只列出前 ${limit} 人；可以加上姓名或改查下级部门缩小范围：`);
       for (const person of shown) {
-        const paths = places.get(person.phone) ?? [];
-        lines.push(`- ${person.name}，手机号 ${person.phone}${paths.length ? `，部门：${paths.join("；")}` : ""}`);
-        if (!matchedPeople.has(person.phone)) matchedPeople.set(person.phone, { name: person.name, phone: person.phone, departments: paths });
+        const paths = places.get(person.phone) ?? [], tail = phoneTail(person.phone), ref = this.#issueRef(phone, person.phone);
+        lines.push(`- ${person.name}，尾号 ${tail}，编号 ${ref}${paths.length ? `，部门：${paths.join("；")}` : ""}`);
+        if (!matchedPeople.has(person.phone)) matchedPeople.set(person.phone, { name: person.name, phoneTail: tail, ref, departments: paths });
       }
     }
     if (several) lines.push("只查机器人同步的通讯录范围。");
@@ -1081,6 +1141,12 @@ export class PushService {
       this.#store.movePush(push.id, ["preview"], { state: "cancelled", previewVersion: current.previewVersion + 1 });
       this.#previewSettled(push.id);
       this.#text(this.#pusherTarget(push), "你已没有推送权限，这条推送已取消。");
+      return;
+    }
+    if (!this.#directory.byPhone(push.pusher)) {
+      this.#store.movePush(push.id, ["preview"], { state: "cancelled", previewVersion: current.previewVersion + 1 });
+      this.#previewSettled(push.id);
+      this.#text(this.#pusherTarget(push), "你已不在机器人同步的通讯录里，这条推送已取消。");
       return;
     }
     // A given deadline was checked when the push was prepared, up to a day ago. A default one starts now, as the card says.
@@ -1163,6 +1229,8 @@ export class PushService {
   async #prepareFollowUp(original: Push, members?: readonly string[]): Promise<string> {
     const role = this.#store.role(original.pusher);
     if (!role?.pusher) throw new PushRefused("你已没有推送权限，不能补推送。");
+    const pusher = this.#directory.byPhone(original.pusher);
+    if (!pusher) throw new PushRefused("你已不在机器人同步的通讯录里，不能补推送。");
     const existing = this.#followUpOf(original);
     if (existing) throw new PushRefused(`「${original.subject}」已经准备过补推送（推送编号 ${existing.id}）${existing.state === "preview" ? "，请在预览卡片上确认或取消" : ""}。`);
     this.#checkLimit(role, this.#now());
@@ -1177,8 +1245,8 @@ export class PushService {
     const valuesOf = (phone: string) => original.fields.length ? { values: chosen.find(recipient => recipient.member === phone)?.values ?? [] } : {};
     const reached = [...people.map(person => ({ ...personReached(person), ...valuesOf(person.phone) })), ...groups.map(groupReached)];
     if (!reached.length) throw new PushRefused(`「${original.subject}」没有需要补推送的对象：没有答复的人都已不在同步的通讯录里（群已停用），或已经全部答复。`);
-    const pusher = this.#directory.byPhone(original.pusher), now = this.#now();
-    const push = this.#newPush({ pusher: original.pusher, pusherName: pusher?.name ?? original.pusherName, pusherIm: pusher?.unionId ?? original.pusherIm,
+    const now = this.#now();
+    const push = this.#newPush({ pusher: original.pusher, pusherName: displayName(original.pusher, pusher.name, original.pusherName), pusherIm: pusher.unionId,
       subject: original.subject, body: original.body, mode: original.mode, options: original.options, deadline: now + this.#limits.defaultDeadlineMs,
       defaultDeadline: true, target: { people: people.map(({ phone, name }) => ({ phone, name, ...valuesOf(phone) })), departments: [], everyone: false, ...(groups.length ? { groups } : {}),
         of: original.id }, cc: original.cc, remind: original.remind, files: [], fields: original.fields });
@@ -1328,7 +1396,7 @@ export class PushService {
           answered: delivered(recipient) && this.#answered(push, recipient, handed),
           reply: own.length ? { text: chars(text) > 2000 ? truncate(text, 2000) : text,
             files: own.filter(item => item.kind !== "text").map(item => ({ name: item.name ?? "附件", size: item.size, kind: item.kind })), senders: senders(own) } : null,
-          forwardedBy: forwards.flatMap(forward => forward.to === recipient.member ? [names.get(forward.from) ?? forward.from] : [])[0] ?? null,
+          forwardedBy: forwards.flatMap(forward => forward.to === recipient.member ? [displayName(forward.from, names.get(forward.from))] : [])[0] ?? null,
           forwardedTo: forwards.filter(forward => forward.from === recipient.member).map(forward => forward.toName) };
       }),
     };
@@ -1434,7 +1502,7 @@ export class PushService {
   async forward(speaker: { phone: string }, input: ForwardInput): Promise<string> {
     const { push, recipient } = this.#reachedPush(DIRECT_SCOPE, speaker.phone, input.push);
     const problems: string[] = [];
-    const target = this.#checkPeople([input.to ?? { name: "", phone: "" }], "转派对象", problems)[0];
+    const target = this.#checkPeople([input.to ?? { name: "", phone: "" }], "转派对象", problems, undefined, speaker.phone)[0];
     if (!target) throw new PushRefused(problems.join("；") || "转派对象要有姓名和手机号，先用 directory_lookup 查。");
     if (target.phone === speaker.phone) throw new PushRefused("不能转给成员自己。");
     if (target.phone === push.pusher) throw new PushRefused(`${target.name} 就是这条推送的推送人，不用转。`);
@@ -1505,6 +1573,7 @@ export class PushService {
     };
     const target = this.#directory.byPhone(forward.to);
     if (click.data.action === "keep") drop();
+    else if (!this.#directory.byPhone(forward.from)) drop(`你已不在机器人同步的通讯录里，「${push.subject}」没有转出去。`);
     else if (!recipient || !LIVE_STATES.includes(push.state)) drop(`「${push.subject}」已经结束，没有转给 ${forward.toName}。`);
     else if (!target) drop(`${forward.toName} 已经不在机器人同步的通讯录里，「${push.subject}」没有转出去。`);
     else if (this.#listed(push.id, forward.to)) drop(`${forward.toName} 已经在「${push.subject}」的名单里，没有再转。`);
@@ -1659,8 +1728,9 @@ export class PushService {
     const now = this.#now();
     const waiting = this.#store.awaitingReply(phone).map(recipient => this.#store.push(recipient.pushId)!).filter(push => now < push.deadline);
     if (!waiting.length) return undefined;
-    return waiting.length === 1 ? `是回复「${waiting[0]!.subject}」的话说一声，我记进去；要我处理别的也直接说。`
-      : "是回复推送的话告诉我是哪一条，我记进去；要我处理别的也直接说。";
+    if (waiting.length === 1) return `是回复「${waiting[0]!.subject}」的话说一声，我记进去；要我处理别的也直接说。`;
+    const recent = waiting.slice(-3).reverse().map(push => `「${push.subject}」`).join("、");
+    return `是回复推送的话告诉我是哪一条（${recent}${waiting.length > 3 ? `等 ${waiting.length} 条` : ""}），我记进去；要我处理别的也直接说。`;
   }
 
   /**

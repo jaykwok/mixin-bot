@@ -8,7 +8,7 @@ import { maskUser } from "../../ops/lib/format.ts";
 import { ROLE_LIMITS } from "../../src/push/role-limits.ts";
 import type { AuditLog } from "./audit.ts";
 import { fields } from "../../ops/core/operations.ts";
-import { ApiProblem, problemOf, type Route } from "./routes.ts";
+import { ApiProblem, wrapRoute, type Route } from "./routes.ts";
 
 /** The grants as the service keeps them (src/push/store.ts). */
 type Grants = { department?: { any: true } | { departments: string[] }; all?: true; group?: true };
@@ -111,14 +111,7 @@ export class PushRoutes {
   }
 
   routes(): Record<string, Route> {
-    const wrap = (run: Route["run"]): Route => ({ slow: true, run: async context => {
-      try { return await run(context); } catch (error) {
-        if (context.signal.aborted) throw error;
-        const problem = problemOf(error);
-        if (problem instanceof ApiProblem) throw problem;
-        throw new ApiProblem(409, "input", error instanceof Error ? error.message : "请求未完成");
-      }
-    } });
+    const wrap = (run: Route["run"]): Route => wrapRoute(run, error => error instanceof Error ? error.message : "请求未完成");
     return {
       "GET /api/push/settings": wrap(async ({ session, signal, sessionAlive }) => {
         const loaded = await this.source.read(signal);

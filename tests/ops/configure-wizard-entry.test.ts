@@ -121,7 +121,8 @@ for (const shell of ["bash", "powershell"] as const) {
           if (wizardRan) {
             const line = recorded[0]!, stage = stagePath(line)!;
             expect(stage, line).toBeDefined();
-            if (shell === "bash") expect(line).toBe(`wizard run --rm -it --user 1234:1234 -w /app -e HOME=/tmp -v ${forShell(root)}/data:/app/data:ro `
+            const piMount = wizard === "configure.ts" ? `-v ${forShell(root)}/data/runtime/pi:/app/data/runtime/pi:rw ` : "";
+            if (shell === "bash") expect(line).toBe(`wizard run --rm -it --user 1234:1234 -w /app -e HOME=/tmp -v ${forShell(root)}/data:/app/data:ro ${piMount}`
               + `-v ${stage}:/preview sha256:fixture-image bun run ops/config/${wizard} --stage /preview`);
             else expect(line).toBe(`wizard --no-env-file run ${join(root, "ops\\config", wizard)} --stage ${stage} cwd=${root}`);
             if (handed) expect(recorded[1]).toBe(`core maintenance configuration-apply --stage ${stage}${shell === "bash" ? "/" : "\\"}configuration-${kind}.json content=staged`);

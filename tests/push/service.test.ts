@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { createSession, type EntryDraft, type Tx } from "@earendil-works/pi-durable";
 import { PUSH_LIMITS, type PushCursor, PushRefused, PushService, type PushHost, type PushLimits, type PrepareInput, type Speaker } from "../../src/push/service.ts";
-import { CARD_MAX_CHARS, clickData, clickShape } from "../../src/push/cards.ts";
+import { CARD_MAX_CHARS, clickData, clickShape, previewCard, recipientCard } from "../../src/push/cards.ts";
 import { type Grants, PushStore } from "../../src/push/store.ts";
 import { buildSummary } from "../../src/push/summary.ts";
 import { writeWorkbook } from "../../src/push/xlsx.ts";
@@ -245,8 +245,13 @@ function harness(options: { dailyLimit?: number | null; limits?: Partial<PushLim
     return { scope: { kind: "group", groupId }, phone, message: { msgUid: context.msgUid, text: value, receivedAt: context.receivedAt } };
   };
   const groupText = (groupId: string, phone: string, value: string, context = groupReply(groupId, phone)) => service.groupText(groupId, byPhone.get(phone)!, context, value);
+  const leave = (phone: string) => {
+    const existing = byPhone.get(phone);
+    byPhone.delete(phone);
+    if (existing) byUnion.delete(existing.unionId);
+  };
   return {
-    root, db, store, sent, uploads, reports, clock, failing, gate, records, notes, held, released, commits, onLine, finishDownload, abort, reply, identity, cards, texts, host,
+    root, db, store, sent, uploads, reports, clock, failing, gate, records, notes, held, released, commits, onLine, finishDownload, abort, reply, identity, leave, cards, texts, host,
     files, card, buttonOf, click, say, groupSay,
     settle, prepare, pushId, tree, grant, groupReply, groupCards, groupTexts, groupClick, groupText, get service() { return service; },
     async restart() { await service.close(); service = make(); },
@@ -459,8 +464,13 @@ test("what a conversation is told: the live pushes that reached the member and w
     expect(told).not.toContain("正文（引用）");
     expect(told).toContain("推送「通知」，要求确认收到（成员在卡片上点「已收到」），截止 11-06 09:00。已确认。");
     expect(h.service.attachmentAsk(ZHANG)).toBeUndefined();
-    // A recipient of a live push may look people up; others who are not pushers may not.
-    expect(h.service.lookup(ZHANG, { names: ["王"] })).toContain("王五，手机号 13800000003");
+    // A recipient of a live push may look people up (masked tail + ref, never raw phone); others who are not pushers may not.
+    const wangLookup = h.service.lookupResult(ZHANG, { names: ["王"] });
+    expect(wangLookup.matches).toHaveLength(1);
+    expect(wangLookup.matches[0]).toMatchObject({ name: "王五", phoneTail: "0003", departments: [] });
+    expect(wangLookup.matches[0]!.ref).toMatch(/^ref_[0-9a-f]{8}$/);
+    expect(wangLookup.text).toContain(`王五，尾号 0003，编号 ${wangLookup.matches[0]!.ref}`);
+    expect(wangLookup.text).not.toContain(WANG);
     expect(() => h.service.lookup(WANG, { names: ["张"] })).toThrow("查通讯录是给推送人和收到推送的人用的");
     // Texts are kept while a push waits for replies: the newest few of a member, for a day; commands and outsiders' texts never.
     for (const text of ["一", "二", "三", "四"]) h.say(ZHANG, text);
@@ -566,7 +576,7 @@ test("two pushes wait for a reply: a message goes to the one named and to one on
   try {
     const a = await confirmed(h, { mode: "reply", subject: "甲" });
     const b = await confirmed(h, { mode: "reply", subject: "乙" });
-    expect(h.service.attachmentAsk(ZHANG)).toBe("是回复推送的话告诉我是哪一条，我记进去；要我处理别的也直接说。");
+    expect(h.service.attachmentAsk(ZHANG)).toBe("是回复推送的话告诉我是哪一条（「乙」、「甲」），我记进去；要我处理别的也直接说。");
     const message = h.say(ZHANG, "给乙的");
     await h.service.reply(message, { push: b, action: "add" });
     await expect(h.service.reply(message, { push: a, action: "add" })).rejects.toThrow("这条消息已经记在「乙」的回复里");
@@ -867,33 +877,39 @@ test("department and everyone pushes: grants, names and paths, duplicates and ne
   } finally { await h.close(); }
 });
 
-test("directory_lookup: by parts of names, phone or department, together narrowing down; full phones and departments; capped", async () => {
+test("directory_lookup: by parts of names, phone or department, together narrowing down; masked tails with opaque refs and departments; capped", async () => {
   const h = harness({ limits: { lookup: 2 }, people: [{ phone: "13800000004", name: "张 三丰", unionId: im("13800000004") }] });
   try {
+    const refOf = (phone: string) => h.service.lookupResult(PUSHER, { phone }).matches[0]!.ref;
     // Before the tree is synced: names and phones work, departments wait.
-    expect(h.service.lookup(PUSHER, { names: ["李"] })).toBe("找到 1 人：\n- 李四，手机号 13800000002");
+    const refLi = refOf(LI);
+    expect(refLi).toMatch(/^ref_[0-9a-f]{8}$/);
+    expect(h.service.lookup(PUSHER, { names: ["李"] })).toBe(`找到 1 人：\n- 李四，尾号 0002，编号 ${refLi}`);
     expect(h.service.lookup(PUSHER, { department: "技术部" })).toContain("还没有同步到部门信息");
     h.tree({ "2": [PUSHER, ZHANG], "4": [LI, ZHANG], "3": [WANG] });
+    const refSanfeng = refOf("13800000004"), refZhang = refOf(ZHANG), refWang = refOf(WANG), refPusher = refOf(PUSHER);
     expect(() => h.service.lookup(PUSHER, {})).toThrow("至少一项");
     expect(() => h.service.lookup(PUSHER, { names: ["  "] })).toThrow(PushRefused);
     // By part of the name (white space does not count), each person with every department they are in.
-    expect(h.service.lookup(PUSHER, { names: ["张三"] })).toBe(["找到 2 人：", "- 张 三丰，手机号 13800000004", "- 张三，手机号 13800000001，部门：技术部；技术部/研发组"].join("\n"));
+    expect(h.service.lookup(PUSHER, { names: ["张三"] })).toBe(["找到 2 人：", `- 张 三丰，尾号 0004，编号 ${refSanfeng}`, `- 张三，尾号 0001，编号 ${refZhang}，部门：技术部；技术部/研发组`].join("\n"));
     // Several names in one call: each is looked up on its own (a name given twice once), and one that is not there says so.
-    expect(h.service.lookup(PUSHER, { names: ["张三", "赵六", "王", " 张 三 "] })).toBe(["「张三」找到 2 人：", "- 张 三丰，手机号 13800000004", "- 张三，手机号 13800000001，部门：技术部；技术部/研发组",
-      "「赵六」没有找到。", "「王」找到 1 人：", "- 王五，手机号 13800000003，部门：财务部", "只查机器人同步的通讯录范围。"].join("\n"));
+    expect(h.service.lookup(PUSHER, { names: ["张三", "赵六", "王", " 张 三 "] })).toBe(["「张三」找到 2 人：", `- 张 三丰，尾号 0004，编号 ${refSanfeng}`, `- 张三，尾号 0001，编号 ${refZhang}，部门：技术部；技术部/研发组`,
+      "「赵六」没有找到。", "「王」找到 1 人：", `- 王五，尾号 0003，编号 ${refWang}，部门：财务部`, "只查机器人同步的通讯录范围。"].join("\n"));
     // Within a department too; more names than a call takes are refused.
-    expect(h.service.lookup(PUSHER, { department: "财务部", names: ["王", "张"] })).toBe(["部门 财务部（含下级），下级部门：研发组", "「王」找到 1 人：", "- 王五，手机号 13800000003，部门：财务部",
+    expect(h.service.lookup(PUSHER, { department: "财务部", names: ["王", "张"] })).toBe(["部门 财务部（含下级），下级部门：研发组", "「王」找到 1 人：", `- 王五，尾号 0003，编号 ${refWang}，部门：财务部`,
       "「张」没有找到。", "只查机器人同步的通讯录范围。"].join("\n"));
     expect(() => h.service.lookup(PUSHER, { names: Array.from({ length: 21 }, (_, index) => `名字${index}`) })).toThrow("一次最多查 20 个名字");
-    // By phone (spaces and dashes do not count); only the synced address book.
-    expect(h.service.lookup(PUSHER, { phone: "138-0000-0003" })).toBe("找到 1 人：\n- 王五，手机号 13800000003，部门：财务部");
+    // By phone (spaces and dashes do not count); only the synced address book, still masked in output.
+    const byPhoneOut = h.service.lookup(PUSHER, { phone: "138-0000-0003" });
+    expect(byPhoneOut).toBe(`找到 1 人：\n- 王五，尾号 0003，编号 ${refWang}，部门：财务部`);
+    expect(byPhoneOut).not.toContain(WANG);
     expect(h.service.lookup(PUSHER, { phone: "13900000000" })).toBe("没有找到符合的人（只查机器人同步的通讯录范围）。");
     // By department: sub-departments included and named; more people than the limit are cut off with a hint.
     expect(h.service.lookup(PUSHER, { department: "技术部" })).toBe(["部门 技术部（含下级），下级部门：研发组", "找到 3 人，只列出前 2 人；可以加上姓名或改查下级部门缩小范围：",
-      "- 张三，手机号 13800000001，部门：技术部；技术部/研发组", "- 推送人，手机号 13800000009，部门：技术部"].join("\n"));
+      `- 张三，尾号 0001，编号 ${refZhang}，部门：技术部；技术部/研发组`, `- 推送人，尾号 0009，编号 ${refPusher}，部门：技术部`].join("\n"));
     // Without sub-departments, by path, narrowed by name.
     expect(h.service.lookup(PUSHER, { department: "技术部", children: false, names: ["李"] })).toBe("部门 技术部（不含下级），下级部门：研发组\n没有找到符合的人（只查机器人同步的通讯录范围）。");
-    expect(h.service.lookup(PUSHER, { department: "技术部 / 研发组", names: ["李"] })).toBe("部门 技术部/研发组（含下级），没有下级部门\n找到 1 人：\n- 李四，手机号 13800000002，部门：技术部/研发组");
+    expect(h.service.lookup(PUSHER, { department: "技术部 / 研发组", names: ["李"] })).toBe(`部门 技术部/研发组（含下级），没有下级部门\n找到 1 人：\n- 李四，尾号 0002，编号 ${refLi}，部门：技术部/研发组`);
     // The same name twice, or no such department: the paths to choose from, or the near misses.
     expect(h.service.lookup(PUSHER, { department: "研发组" })).toBe("有 2 个部门叫「研发组」，请用完整路径再查：技术部/研发组；财务部/研发组。");
     expect(h.service.lookup(PUSHER, { department: "研发" })).toBe("找不到部门「研发」，是不是：技术部/研发组、财务部/研发组。");
@@ -3594,4 +3610,188 @@ test("card clicks match recipients and pushers by union_id even when userId diff
     const summarySend = h.sent.filter(item => item.to === UNION_PUSHER && item.message.msgType === "card").at(-1)!;
     expect(summarySend.kind).toBe("direct");
   } finally { await h.service.close(); }
+});
+
+test("departed members are blocked on preview confirm, summary remind, and forward confirm, while cancel and keep remain allowed", async () => {
+  const h = harness();
+  try {
+    // Prepare two previews (one to confirm after departure, one to cancel after departure), a closed push with summary,
+    // and two live pending forwards (one to confirm after departure, one to cancel with keep).
+    const closedId = await confirmed(h, { recipients: [{ name: "张三", phone: ZHANG }], subject: "已截止推送" });
+    h.clock.now += PUSH_LIMITS.defaultDeadlineMs;
+    h.service.tick();
+    await h.settle();
+    const summary = h.cards(PUSHER).find(c => c.title === "推送汇总：已截止推送")!;
+    const liveId = await confirmed(h, { recipients: [{ name: "张三", phone: ZHANG }], subject: "待转派推送" });
+    await h.service.forward({ phone: ZHANG }, { push: liveId, to: { name: "李四", phone: LI } });
+    const fwdConfirm = h.cards(ZHANG).find(c => c.title === "转派确认：待转派推送" && c.content.includes("李四"))!;
+    await h.service.forward({ phone: ZHANG }, { push: liveId, to: { name: "王五", phone: WANG } });
+    const fwdKeep = h.cards(ZHANG).find(c => c.title === "转派确认：待转派推送" && c.content.includes("王五"))!;
+    const toConfirm = h.pushId(await h.prepare({ recipients: [{ name: "张三", phone: ZHANG }], subject: "待确认" }));
+    const toCancel = h.pushId(await h.prepare({ recipients: [{ name: "张三", phone: ZHANG }], subject: "待取消" }));
+
+    const zhangCardsBefore = h.cards(ZHANG).length;
+    h.leave(PUSHER);
+    h.leave(ZHANG);
+
+    // Departed pusher cannot confirm preview, and no card goes to Zhang.
+    h.click(PUSHER, h.card(PUSHER, toConfirm), "确认推送", "dep-confirm");
+    await h.settle();
+    expect(h.store.push(toConfirm)!.state).toBe("cancelled");
+    expect(h.cards(ZHANG).length).toBe(zhangCardsBefore);
+    expect(h.texts(PUSHER).at(-1)).toContain("不在机器人同步的通讯录里");
+
+    // Departed pusher can still cancel another pending preview.
+    h.click(PUSHER, h.card(PUSHER, toCancel), "取消", "dep-cancel");
+    await h.settle();
+    expect(h.store.push(toCancel)!.state).toBe("cancelled");
+    expect(h.card(PUSHER, toCancel).status.name).toBe("已取消");
+
+    // Departed pusher cannot trigger summary remind follow-up.
+    const summaryCardsBefore = h.cards(PUSHER).filter(c => c.title === "推送汇总：已截止推送").length;
+    h.click(PUSHER, summary, "提醒未回复", "dep-remind");
+    await h.settle();
+    expect(h.store.push(closedId)!.followUp).toBeNull();
+    expect(h.texts(PUSHER).at(-1)).toContain("不在机器人同步的通讯录里");
+    expect(h.cards(PUSHER).filter(c => c.title === "推送汇总：已截止推送").length).toBeGreaterThan(summaryCardsBefore);
+
+    // Departed recipient cannot confirm forward, and Li gets nothing.
+    h.click(ZHANG, fwdConfirm, "确认转派", "dep-fwd");
+    await h.settle();
+    expect(h.store.forwards(liveId, "confirmed")).toEqual([]);
+    expect(h.cards(LI)).toEqual([]);
+    expect(h.texts(ZHANG).at(-1)).toContain("不在机器人同步的通讯录里");
+
+    // Departed recipient can still cancel a pending forward card.
+    h.click(ZHANG, fwdKeep, "取消", "dep-keep");
+    await h.settle();
+    expect(h.store.forwards(liveId, "cancelled").length).toBe(2);
+    expect(h.cards(ZHANG).at(-1)!.status.name).toBe("没有转派");
+    expect(h.reports).toEqual([]);
+  } finally { await h.close(); }
+});
+
+test("directory_lookup opaque refs work in push_prepare (with fields and cc) and push_forward, reject cross-caller refs without leaking phones, and restrict non-pusher browsing", async () => {
+  const extras: DirectoryIdentity[] = Array.from({ length: 25 }, (_, i) => {
+    const phone = `13900000${String(i + 1).padStart(3, "0")}`;
+    return { phone, name: `陈${i + 1}`, unionId: im(phone) };
+  });
+  const h = harness({ people: extras });
+  try {
+    h.tree({ "2": [PUSHER, ZHANG, ...extras.map(p => p.phone)], "4": [LI], "3": [WANG] });
+    const zhangRef = h.service.lookupResult(PUSHER, { names: ["张三"] }).matches[0]!.ref;
+    const liRef = h.service.lookupResult(PUSHER, { names: ["李四"] }).matches[0]!.ref;
+
+    // Name mismatch on an opaque ref must not expose the underlying raw phone.
+    await expect(h.prepare({ recipients: [{ name: "王五", phone: zhangRef }] })).rejects.toThrow("尾号 0001");
+    await expect(h.prepare({ recipients: [{ name: "王五", phone: zhangRef }] })).rejects.not.toThrow(ZHANG);
+
+    // push_prepare resolves opaque refs for recipients (including per-recipient values) and cc.
+    const id = h.pushId(await h.prepare({
+      recipients: [{ name: "张三", phone: zhangRef, values: ["120"] }],
+      cc: [{ name: "李四", phone: liRef }],
+      fields: ["指标"],
+      subject: "指标核对",
+    }));
+    expect(h.store.recipients(id).map(r => [r.member, r.values])).toEqual([[ZHANG, ["120"]]]);
+    expect(h.store.push(id)!.cc).toEqual([{ phone: LI, name: "李四" }]);
+
+    // Confirm so Zhang becomes a non-pusher recipient with a live push.
+    h.click(PUSHER, h.card(PUSHER, id), "确认推送", "ref-confirm");
+    await h.settle();
+
+    // Non-pusher cannot dump a department without a name or phone query.
+    expect(() => h.service.lookup(ZHANG, { department: "技术部" })).toThrow("姓名或手机号");
+    // Non-pusher narrowing a department with a name works, hides subdepartment listings, and emits no raw phone.
+    const narrowed = h.service.lookupResult(ZHANG, { department: "技术部", names: ["李四"] });
+    expect(narrowed.department?.subdepartments).toEqual([]);
+    expect(narrowed.text).not.toContain("下级部门");
+    expect(narrowed.text).not.toContain(LI);
+    // Non-pusher lookup is capped at 20 matches even though default lookup limit is 50.
+    const capped = h.service.lookupResult(ZHANG, { names: ["陈"] });
+    expect(capped.matches).toHaveLength(20);
+    expect(capped.truncated).toBe(true);
+
+    // Cross-caller ref from PUSHER is rejected when submitted by ZHANG.
+    await expect(h.service.forward({ phone: ZHANG }, { push: id, to: { name: "李四", phone: liRef } })).rejects.toThrow("查询编号已失效");
+    // ZHANG's own ref succeeds in push_forward.
+    const zhangLiRef = narrowed.matches[0]!.ref;
+    expect(zhangLiRef).not.toBe(liRef);
+    expect(await h.service.forward({ phone: ZHANG }, { push: id, to: { name: "李四", phone: zhangLiRef } })).toContain("转给 李四");
+    // Direct phone input continues to work alongside opaque refs.
+    expect(await h.service.forward({ phone: ZHANG }, { push: id, to: { name: "王五", phone: WANG } })).toContain("转给 王五");
+    expect(h.reports).toEqual([]);
+  } finally { await h.close(); }
+});
+
+test("blank or whitespace-only pusher and forwarder names fall back to masked phone tail instead of raw phone", async () => {
+  const BLANK_PUSHER = "13800000099";
+  const h = harness({ people: [{ phone: BLANK_PUSHER, name: "   ", unionId: im(BLANK_PUSHER) }] });
+  try {
+    h.store.replaceRoles([{ phone: BLANK_PUSHER, admin: false, pusher: true, grants: {}, dailyLimit: null }], h.clock.now);
+    const id = h.pushId(await h.service.prepare(
+      { phone: BLANK_PUSHER, reply: { ...h.reply(BLANK_PUSHER), name: "  \t " } },
+      { recipients: [{ name: "张三", phone: ZHANG }], subject: "空白名测试", body: "正文", mode: "ack" },
+    ));
+    expect(h.store.push(id)!.pusherName).toBe("成员（尾号 0099）");
+    h.click(BLANK_PUSHER, h.card(BLANK_PUSHER, id), "确认推送", "blank-confirm");
+    await h.settle();
+    await h.service.forward({ phone: ZHANG }, { push: id, to: { name: "李四", phone: LI } });
+    h.click(ZHANG, h.card(ZHANG, id), "确认转派", "blank-fwd");
+    await h.settle();
+    h.db.query("UPDATE push_recipients SET name = '   ' WHERE push_id = ? AND member = ?").run(id, ZHANG);
+    const liRow = h.service.detail(id).recipients.find(r => r.member === LI)!;
+    expect(liRow.forwardedBy).toBe("成员（尾号 0001）");
+    expect(h.reports).toEqual([]);
+  } finally { await h.close(); }
+});
+
+test("push card UX polish: options pcLayout pairs buttons 2 per row, group-only preview omits 没有人, preview adds edit hint, and attachmentAsk lists recent 3 subjects", async () => {
+  const basePush = {
+    id: "abcd2345", pusher: PUSHER, pusherName: "推送人", pusherIm: im(PUSHER), subject: "投票", body: "请选择", mode: "options" as const,
+    options: [] as string[], deadline: START + 60_000, defaultDeadline: false, target: { people: [], departments: [], everyone: false }, cc: [], files: [], fields: [],
+    state: "open" as const, createdAt: START, confirmedAt: START, closedAt: null, closeReason: null,
+    previewCard: null, previewVersion: 0, summaryState: null, summaryAttempts: 0, summaryAt: null, summaryError: null,
+    summaryDone: [], summaryText: null, summaryCard: null, summaryVersion: 0, followUp: null, remind: true, checkpoints: [], reminded: 0, released: false,
+  };
+  const baseRecipient = {
+    pushId: "abcd2345", member: ZHANG, name: "张三", receiveId: im(ZHANG), values: [], sendState: "sent" as const, sendAttempts: 1,
+    sendError: null, sentAt: START, retryAt: null, filesSent: 0, card: null, version: 0, ackedAt: null, clicks: 0, choice: null, choiceAt: null, repliedAt: null,
+  };
+  const layoutFor = (n: number) => recipientCard({
+    push: { ...basePush, options: Array.from({ length: n }, (_, i) => `选项${i + 1}`) },
+    recipient: baseRecipient,
+    reply: { texts: 0, files: 0 },
+  }, START).pcLayout;
+  expect(layoutFor(2)).toEqual([[1, 2]]);
+  expect(layoutFor(3)).toEqual([[1, 2], [3]]);
+  expect(layoutFor(4)).toEqual([[1, 2], [3, 4]]);
+  expect(layoutFor(5)).toEqual([[1, 2], [3, 4], [5]]);
+  expect(layoutFor(6)).toEqual([[1, 2], [3, 4], [5, 6]]);
+
+  // Department + group preview whose expanded people list is empty omits `**名单**：没有人...`.
+  const groupPreview = previewCard({
+    push: {
+      ...basePush,
+      state: "preview",
+      mode: "ack",
+      target: { people: [], departments: [{ id: "2", path: "技术部", children: true }], everyone: false, groups: [{ id: "100", name: "研发群" }] },
+    },
+    people: [{ name: "研发群", member: "group:100" }],
+  }, START);
+  expect(groupPreview.content).toContain("群 研发群");
+  expect(groupPreview.content).not.toContain("没有人");
+  expect(groupPreview.content).toContain("需要修改时，直接发消息告诉我要改哪里，会生成新预览。");
+  expect(groupPreview.pcLayout).toEqual([[1, 2]]);
+
+  // attachmentAsk lists the most recent 3 pending reply-mode push subjects.
+  const h = harness();
+  try {
+    for (const subject of ["第一条", "第二条", "第三条", "第四条"]) {
+      h.clock.now += 1000;
+      await confirmed(h, { mode: "reply", subject });
+    }
+    expect(h.service.attachmentAsk(ZHANG)).toBe("是回复推送的话告诉我是哪一条（「第四条」、「第三条」、「第二条」等 4 条），我记进去；要我处理别的也直接说。");
+    expect(h.reports).toEqual([]);
+  } finally { await h.close(); }
 });

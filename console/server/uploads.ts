@@ -4,7 +4,7 @@ import { open } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { writeAtomic } from "../../ops/core/console-state.ts";
 import { fields } from "../../ops/core/operations.ts";
-import { ApiProblem, type Route } from "./routes.ts";
+import { wrapRoute, type Route } from "./routes.ts";
 import type { TaskRequest, TaskStore, TaskObservers } from "../../ops/core/tasks.ts";
 
 const ID = /^upload-[a-f0-9]{32}$/, LIMIT = 512 * 1024 * 1024;
@@ -133,9 +133,7 @@ export class UploadStore {
     }
   }
   routes(): Record<string, Route> {
-    const wrap = (run: Route["run"], raw = false): Route => ({ slow: true, raw, run: async context => {
-      try { return await run(context); } catch (error) { throw new ApiProblem(409, "input", error instanceof Error ? error.message : "上传未完成"); }
-    } });
+    const wrap = (run: Route["run"], raw = false): Route => wrapRoute(run, error => error instanceof Error ? error.message : "上传未完成", { slow: true, raw });
     return {
       "POST /api/uploads": wrap(async ({ session, body }) => { const value = body as Record<string, unknown>; fields(value, ["databaseBytes", "walBytes", "walMerged"]);
         if (value.walMerged !== undefined && typeof value.walMerged !== "boolean") throw new Error("上传参数无效");

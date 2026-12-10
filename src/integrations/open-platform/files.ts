@@ -27,6 +27,13 @@ function storageUrl(client: PlatformClient, raw: unknown, what: string): string 
 
 const STORAGE_REDIRECTS = 3;
 
+/** 原始 fetch 或流读取错误可能携带预签名地址，只保留错误码或名称。 */
+function networkError(what: string, error: unknown): PlatformRequestError {
+  const code = (error as { code?: unknown } | undefined)?.code;
+  const name = (error as { name?: unknown } | undefined)?.name;
+  return new PlatformRequestError(`${what}失败：${typeof code === "string" ? code : typeof name === "string" ? name : "网络错误"}`, "uncertain");
+}
+
 /**
  * A request to the platform's object storage that does not leave it: a redirect is followed only to an address that is
  * storage too (checked like the first one), a few times at most. An upload follows only the redirects that keep the
@@ -34,7 +41,9 @@ const STORAGE_REDIRECTS = 3;
  */
 async function storageFetch(client: PlatformClient, url: string, what: string, init: RequestInit): Promise<Response> {
   for (let followed = 0; ; followed++) {
-    const response = await fetch(url, { ...init, redirect: "manual" });
+    let response: Response;
+    try { response = await fetch(url, { ...init, redirect: "manual" }); }
+    catch (error) { throw networkError(what, error); }
     const location = response.headers.get("location");
     const redirect = location !== null && (init.method === "PUT" ? [307, 308] : [301, 302, 303, 307, 308]).includes(response.status);
     if (!redirect) return response;
@@ -151,7 +160,7 @@ async function putPart(client: PlatformClient, url: string, bytes: Buffer, signa
     } catch (error) {
       const aborted = abortReason(signal, client);
       if (aborted !== undefined) throw aborted;
-      if (error instanceof PlatformRequestError || client.retryDelay(attempt) === undefined) throw error;
+      if ((error instanceof PlatformRequestError && error.kind === "rejected") || client.retryDelay(attempt) === undefined) throw error;
     }
     await client.sleep(client.retryDelay(attempt)!, signal);
   }
@@ -227,7 +236,7 @@ async function streamBody(client: PlatformClient, url: string, destination: stri
     const reader = response.body.getReader();
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        const { done, value } = await reader.read().catch(error => { throw networkError("下载", error); });
         if (done) break;
         progress();
         // A write may store only part of the buffer; the size and hash count only what reached the file.

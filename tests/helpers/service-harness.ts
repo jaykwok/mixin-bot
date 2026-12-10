@@ -76,7 +76,7 @@ faux.setResponses(Array.from({ length: 16 }, () => respond));
 const durableModels = await import("../../src/durable/models.ts");
 mock.module("../../src/durable/models.ts", () => ({ ...durableModels,
   openModelSelection: async () => ({
-    runtime: models, settings: undefined, model: models.getModel(model.provider, model.modelId)!, ref: model, thinkingLevel: "off",
+    runtime: Object.assign(models, { settleCredentialWrites: async () => {} }), settings: undefined, model: models.getModel(model.provider, model.modelId)!, ref: model, thinkingLevel: "off",
     harnessSettings: { retry: { maxRetries: 1, baseDelayMs: 5, maxAgentDelayMs: 20 } },
   }),
 }));

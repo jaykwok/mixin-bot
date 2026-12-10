@@ -63,13 +63,17 @@ reset(); rebind = false; queue = [302, 301]; location = "/final";
 let lookups = dnsCalls, made = requests;
 assert.equal(Buffer.from(await downloadPublicBytes("https://public.example/start", 10, AbortSignal.timeout(2000), 5)).toString(), "hello");
 assert.equal(dnsCalls - lookups, 3); assert.equal(requests - made, 3);
+// Downgrading an HTTPS download redirect to plaintext HTTP is refused before connecting.
+reset(); rebind = false; queue = [302]; location = "http://public.example/plain"; made = requests;
+await assert.rejects(downloadPublicBytes("https://public.example/start", 10, AbortSignal.timeout(2000), 5), /降级/);
+assert.equal(requests - made, 1);
 // A redirect to a name that resolves to a private address is refused before any connection to it.
 reset(); queue = [302]; location = "http://public.example/internal"; made = requests;
-await assert.rejects(downloadPublicBytes("https://public.example/start", 10, AbortSignal.timeout(2000), 5), /非公网/);
+await assert.rejects(downloadPublicBytes("http://public.example/start", 10, AbortSignal.timeout(2000), 5), /非公网/);
 assert.equal(requests - made, 1);
 // So is one to a private address written out, or to another scheme.
 reset(); rebind = false; queue = [302]; location = "http://169.254.169.254/latest/meta-data"; made = requests; lookups = dnsCalls;
-await assert.rejects(downloadPublicBytes("https://public.example/start", 10, AbortSignal.timeout(2000), 5), /非公网/);
+await assert.rejects(downloadPublicBytes("http://public.example/start", 10, AbortSignal.timeout(2000), 5), /非公网/);
 assert.equal(requests - made, 1); assert.equal(dnsCalls - lookups, 1);
 reset(); rebind = false; queue = [302]; location = "file:///etc/passwd"; made = requests;
 await assert.rejects(downloadPublicBytes("https://public.example/start", 10, AbortSignal.timeout(2000), 5), /HTTP\(S\)/);

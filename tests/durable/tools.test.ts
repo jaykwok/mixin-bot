@@ -19,6 +19,7 @@ import { nativeBaseTools, bashToolNote } from "../../src/durable/base-tools.ts";
 import { isPathInside } from "../../src/contracts/paths.ts";
 import { IdentityDoc, memberConversation } from "../../src/durable/identity.ts";
 import { baseExtension, baseMemberTools, type BaseToolsOptions, memberPlaces, memberTool } from "../../src/durable/tools.ts";
+import { createMemberEnv } from "../../src/durable/member-env.ts";
 import { clearRunning, markRunning } from "../../src/durable/running-requests.ts";
 import { runProcess, timedCommand } from "../../src/core/process.ts";
 import { log } from "../../src/core/log.ts";
@@ -633,5 +634,25 @@ describe("Durable base tools", () => {
       await chmod(sealed, 0o700).catch(() => {});
       await group.close();
     }
+  });
+
+  test("createMemberEnv permits writes through a symlinked parent resolving inside the writable root and refuses escapes", async () => {
+    const base = join(fixture.root, `symlink-write-${++counter}`);
+    const root = join(base, "real-tmp"), inside = join(root, "target"), outside = join(base, "outside");
+    const workspace = join(base, "workspace"), indexPath = join(base, "index", "materials.md");
+    await Promise.all([mkdir(inside, { recursive: true }), mkdir(outside, { recursive: true }), mkdir(workspace, { recursive: true }), mkdir(dirname(indexPath), { recursive: true })]);
+    const kind = process.platform === "win32" ? "junction" : "dir";
+    const rootAlias = join(base, "alias-tmp"), innerLink = join(root, "inner-link"), escapeLink = join(root, "escape-link");
+    await symlink(root, rootAlias, kind);
+    await symlink(inside, innerLink, kind);
+    await symlink(outside, escapeLink, kind);
+    const env = await createMemberEnv({ tempDir: root, requestDir: root, workspaceDir: workspace, phone: ALICE, scope: SPACE, venvDir: join(base, "venv"), materialsIndexPath: indexPath });
+    expect((await env.writeFile(join(rootAlias, "nested", "via-alias.txt"), "alias-ok", context)).ok).toBe(true);
+    expect(await readFile(join(root, "nested", "via-alias.txt"), "utf8")).toBe("alias-ok");
+    expect((await env.writeFile(join(innerLink, "nested", "via-inner.txt"), "inner-ok", context)).ok).toBe(true);
+    expect(await readFile(join(inside, "nested", "via-inner.txt"), "utf8")).toBe("inner-ok");
+    const escaped = await env.writeFile(join(escapeLink, "evil.txt"), "nope", context);
+    expect(escaped.ok).toBe(false);
+    expect(existsSync(join(outside, "evil.txt"))).toBe(false);
   });
 });

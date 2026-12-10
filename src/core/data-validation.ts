@@ -43,7 +43,11 @@ export async function validateConfiguration(project: string, options: Validation
   checkProjectLayout(project, configuredWorkspace(runtime, options));
   const relayPath = join(project, "data/config/relay.json");
   readRelayConfigFile(relayPath);
-  const models = await openModelRuntime({ modelsPath: join(project, "data/config/models.json"), modelsStorePath: join(project, "data/runtime/models-store.json") });
+  const models = await openModelRuntime({
+    modelsPath: join(project, "data/config/models.json"),
+    authPath: join(project, "data/runtime/pi/auth.json"),
+    modelsStorePath: join(project, "data/runtime/models-store.json"),
+  });
   await resolveModelSelection(models, openSettings(join(project, "data/runtime/pi/settings.json")));
   const auxiliary = readAuxiliaryConfig(join(project, "data/config/auxiliary.json"));
   readMcpConfig(join(project, "data/config/mcp.json"));

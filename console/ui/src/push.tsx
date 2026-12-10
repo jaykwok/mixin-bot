@@ -80,11 +80,11 @@ export function PushSettingsForm() {
     setError(""); setAdding("");
     setRows(previous => [...previous, { phone, name: null, admin: false, pusher: true, dailyLimit: "", all: false, group: false, department: "none", departments: [] }]);
   };
-  const invalidLimit = rows.some(row => row.dailyLimit !== "" && !/^[1-9]\d{0,3}$/.test(row.dailyLimit) || Number(row.dailyLimit) > 1000);
+  const invalidLimit = rows.some(row => row.pusher && row.dailyLimit !== "" && (!/^[1-9]\d{0,3}$/.test(row.dailyLimit) || Number(row.dailyLimit) > 1000));
   const missingDepartments = rows.some(row => row.pusher && row.department === "some" && !row.departments.length);
   const save = async () => { if (!view || busy) return; setBusy(true); setError(""); try {
     const roles = rows.map(row => ({ ...(row.key ? { key: row.key } : { phone: row.phone }), admin: row.admin, pusher: row.pusher,
-      dailyLimit: row.dailyLimit === "" ? null : Number(row.dailyLimit),
+      dailyLimit: row.pusher && row.dailyLimit !== "" ? Number(row.dailyLimit) : null,
       // Only pushers push: the grants of anyone else are dropped.
       grants: row.pusher ? { all: row.all, group: row.group, department: row.department === "some" ? row.departments : row.department }
         : { all: false, group: false, department: "none" } }));

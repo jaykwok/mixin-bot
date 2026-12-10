@@ -11,9 +11,6 @@ import type { ReferenceText } from "../reference-text.ts";
 import type { TaskControl } from "./control.ts";
 import { retryLater } from "./phases.ts";
 
-/** Whether the owner of a manager-held result has settled it; without this proof the receipt is kept. */
-export type ResultSettled = (id: string, resultName: string) => Promise<boolean>;
-
 const BATCH_LIMIT = 128;
 const MAX_MEMBER_CURSORS = 16_384;
 
@@ -24,11 +21,7 @@ export class ReceiptSweep {
   constructor(private readonly control: TaskControl, private readonly queue: KeyedQueue,
     private readonly reclaim: (id: string, temp: string) => Promise<DirectoryRemoval>) {}
 
-  close(): void {
-    this.#cursors.clear();
-  }
-
-  async tick(tempDir: string, before: number, references: ReferenceText, excluded: ReadonlySet<string>, settled?: ResultSettled): Promise<DirectoryRemoval[]> {
+  async tick(tempDir: string, before: number, references: ReferenceText, excluded: ReadonlySet<string>): Promise<DirectoryRemoval[]> {
     await this.control.initialize();
     // A member who never ran a tool has no tmp yet, so nothing of theirs can be swept.
     const temp = await realpath(tempDir).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
@@ -40,11 +33,11 @@ export class ReceiptSweep {
       let receipt: Receipt;
       try { receipt = await this.control.load(id); }
       catch (error) { results.push({ name: id, status: "refused", reason: String(error) }); continue; }
-      if (receipt.temp !== temp || references.includes(join(temp, ".isolated-work", id), join(temp, ".isolated-work") + sep)) continue;
-      // Result ownership is external to this receipt. Missing caller proof must never discard its only deletion evidence.
-      if (receipt.role === "results" && (!receipt.resultName || !settled || !await settled(id, receipt.resultName))) continue;
+      if (receipt.temp !== temp) continue;
       // An archived receipt is the archive's ownership record: plan replay and `discardArchive` still need it.
       if (receipt.phase === "archived") continue;
+      // Legacy result receipts carry external ownership with no online settlement hook; keep them intact.
+      if (receipt.role === "results") continue;
       if (receipt.phase === "removed") {
         await this.queue.run(id, async () => {
           if ((await this.control.load(id)).phase !== "removed") throw new Error("回收回执状态已变化");
@@ -53,6 +46,7 @@ export class ReceiptSweep {
         continue;
       }
       if (receipt.createdAt >= before || (receipt.reclamation?.nextAttemptAt ?? 0) > Date.now()) continue;
+      if (references.includes(join(temp, ".isolated-work", id), join(temp, ".isolated-work") + sep)) continue;
       let result: DirectoryRemoval;
       try { result = await this.reclaim(id, temp); }
       catch (error) { result = { name: id, status: "refused", reason: String(error) }; }

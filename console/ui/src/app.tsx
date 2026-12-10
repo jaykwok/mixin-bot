@@ -43,6 +43,8 @@ const LOGOUT_TIMEOUT_MS = 10_000;
 type Gate = "checking" | "exchanging" | "ready" | "login" | "exchange-failed" | "expired" | "offline"
   | "logging-out" | "logged-out" | "logout-unconfirmed" | "error";
 
+const isMacPlatform = () => typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
+
 const failureOf = (error: unknown) => error instanceof ApiFailure ? error : new ApiFailure(String(error), 0);
 
 export function Root({ loginToken }: { loginToken: string | null }) {
@@ -278,7 +280,11 @@ function Shell({ initial, onEnd, onLogout }: { initial: SessionView; onEnd: (gat
   const commands = useMemo<Command[]>(() => [
     ...NAV.filter(item => !resultsOnly || item.id === "maintain").map(item => ({ id: `go-${item.id}`, label: `前往${item.label}`, hint: item.description, icon: item.icon,
       tint: item.tint, keywords: item.id, run: () => { location.hash = `#/${item.id}`; } })),
-    { id: "refresh", label: "刷新数据", icon: "refresh", keywords: "reload refresh", run: () => void loadOverview(true) },
+    ...(!resultsOnly ? [
+      { id: "model-credentials", label: "管理服务商凭据", hint: "API 密钥与 OAuth 登录（立即生效）", icon: "lock" as IconName, keywords: "auth key oauth api token 凭据 密钥 登录", run: () => { location.hash = "#/models"; } },
+      { id: "check-update", label: "检查软件更新", hint: "前往维护页检查最新版本", icon: "cloud" as IconName, keywords: "update upgrade version 更新 升级 版本", run: () => { location.hash = "#/maintain"; } },
+    ] : []),
+    { id: "refresh", label: "刷新总览状态", icon: "refresh", keywords: "reload refresh", run: () => void loadOverview(true) },
     ...(["system", "light", "dark"] as const).filter(value => value !== theme).map(value => ({
       id: `theme-${value}`, label: `外观：${themeLabel[value]}`, icon: (value === "dark" ? "moon" : value === "light" ? "sun" : "monitor") as IconName,
       keywords: "theme dark light 主题 深色 浅色", run: () => changeTheme(value) })),
@@ -367,7 +373,7 @@ function Sidebar({ route, overview, resultsOnly = false, onSearch, onClose }: { 
         <button class="btn ghost icon-btn drawer-close" aria-label="关闭导航" onClick={onClose}><Icon name="x" /></button>
       </div>
       <button class="search-trigger" onClick={onSearch}>
-        <Icon name="search" /><span>搜索或跳转…</span><kbd>Ctrl K</kbd>
+        <Icon name="search" /><span>搜索或跳转…</span><kbd>{isMacPlatform() ? "⌘K" : "Ctrl K"}</kbd>
       </button>
       <nav class="nav">
         {groups.map(([group, items]) => {

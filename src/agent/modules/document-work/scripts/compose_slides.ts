@@ -14,10 +14,11 @@ const presentation = new Automizer({
   autoImportSlideMasters: true, cleanup: false, cleanupPlaceholders: false,
   assertRelatedContents: true, verbosity: 0,
 });
-presentation.loadRoot(await readFile(request.items[0]!.source));
+const first = await readFile(request.items[0]!.source);
+presentation.loadRoot(first);
 for (const [index, item] of request.items.entries()) {
   const name = `source-${index}`;
-  presentation.load(await readFile(item.source), name);
+  presentation.load(index === 0 ? first : await readFile(item.source), name);
   for (const page of item.slideFiles) presentation.addSlide(name, page);
 }
 await presentation.write(basename(request.output));

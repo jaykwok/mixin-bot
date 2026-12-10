@@ -241,12 +241,7 @@ export async function removeResultDirectories(baseDir: string, before: number, p
       results.push({ name, status: "refused", reason: "entry-is-not-a-directory" });
       continue;
     }
-    const indexInfo = await lstat(join(entryPath, "index.txt")).catch((error: NodeJS.ErrnoException) => {
-      if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code ?? "")) return undefined;
-      throw error;
-    });
-    const changedAt = Math.max(Number(info.mtimeMs), indexInfo?.isFile() && !indexInfo.isSymbolicLink() ? indexInfo.mtimeMs : 0);
-    if (changedAt >= before) continue;
+    if (Number(info.mtimeMs) >= before) continue;
     // Keep expiry commit failures outside the recoverable filesystem-error path.
     await policy?.expire([name]);
     // Re-verify neither `codemode/` nor the call directory was replaced by a symlink/other entity while committing expiry.

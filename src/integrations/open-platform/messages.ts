@@ -30,7 +30,9 @@ export type OutboundMessage =
 export interface CardContent {
   readonly title: string;
   readonly content: string;
-  readonly status: { readonly name: string; readonly color: string };
+  readonly status: { readonly name: string; readonly color: string; readonly time?: string };
+  readonly imageFileId?: string;
+  readonly url?: string;
   /** 显示为已失效，按钮不可再点。 */
   readonly invalid: boolean;
   /** 按钮排布：每行是一组按钮的 index。 */
@@ -48,8 +50,8 @@ export interface CardButton {
   readonly value: {
     readonly placeholder: "action";
     readonly value: string;
-    /** 1 主要，2 次要。 */
-    readonly style: 1 | 2;
+    /** 1 主要，2 次要，3 第三样式。 */
+    readonly style: 1 | 2 | 3;
     /** 回调地址，点击事件原样带回。推送按钮写的是 `.invalid` 域名下的地址：这个域名不会被解析，不会访问到任何服务。 */
     readonly url: string;
     readonly method: "POST";
@@ -95,11 +97,35 @@ export function fileMessage(content: FileContent): OutboundMessage {
   return { msgType: "file", content };
 }
 
+function stripInlineMarkdown(text: string): string {
+  return text
+    .replace(/^(?:#{1,6}|>|[-*+]|\d+[.)])\s+/u, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__|~~|`)(.*?)\1/g, "$2")
+    .replace(/(^|\s)[*_]([^*_]+)[*_](?=\s|$)/g, "$1$2")
+    .replace(/^[*_~`\t ]+|[*_~`\t ]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /** 标题不显示在气泡里，只用于会话列表摘要。 */
 function markdownTitle(body: string): string {
-  const line = body.trim().split("\n", 1)[0]?.trim() ?? "";
-  const clean = line.replace(/^(?:#{1,6}|>|[-*+]|\d+[.)])\s+/u, "").replace(/^[*_`\t ]+|[*_`\t ]+$/g, "");
-  return Array.from(clean || "AI 回复").slice(0, 24).join("");
+  const line = body.trim().split("\n").map(stripInlineMarkdown).find(Boolean) ?? "";
+  return Array.from(line || "AI 回复").slice(0, 24).join("");
+}
+
+/** 手机端推送展示摘要（单行纯文本）。 */
+function pushContent(message: OutboundMessage): string | undefined {
+  let raw = "";
+  if (message.msgType === "text") raw = message.content.content;
+  else if (message.msgType === "markdown") raw = message.content.content.split("\n").map(stripInlineMarkdown).filter(Boolean).join(" ") || message.content.title;
+  else if (message.msgType === "card") raw = message.content.title;
+  else if (message.msgType === "file") raw = `[文件] ${message.content.fileName}`;
+  else if (message.msgType === "image") raw = "[图片]";
+  const clean = raw.replace(/\s+/g, " ").trim();
+  if (!clean) return undefined;
+  const chars = Array.from(clean);
+  return chars.length > 80 ? `${chars.slice(0, 79).join("")}…` : clean;
 }
 
 // ===== 分段 =====
@@ -278,11 +304,13 @@ export class MessageSender {
   async #post(target: Target, message: OutboundMessage, options: SendOptions): Promise<SendOutcome> {
     try { await this.#reserve(target, options.signal); }
     catch (error) { return cancelled(error, options.signal); }
+    const preview = pushContent(message);
     const body = {
       receive_id: target.receiveId,
       receive_type: target.kind === "group" ? "group" : "union_id",
       msg_type: message.msgType,
       content: JSON.stringify(message.content),
+      ...(preview ? { push_content: preview } : {}),
       ...(options.replyMsgId ? { reply_msg_id: options.replyMsgId } : {}),
       idem_key: options.idemKey ?? randomUUID(),
     };

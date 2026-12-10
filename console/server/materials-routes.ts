@@ -6,7 +6,7 @@ import { adminPost } from "../../ops/tools/directory-admin.ts";
 import { fields } from "../../ops/core/operations.ts";
 import type { MaterialExclusionsResponse, MaterialFoldersResponse } from "../ui/src/contract.ts";
 import type { AuditLog } from "./audit.ts";
-import { ApiProblem, problemOf, type Route } from "./routes.ts";
+import { wrapRoute, type Route } from "./routes.ts";
 
 const REQUEST_MS = 15_000;
 /** Bounds of a request before the service checks the rules themselves (it allows fewer and shorter). */
@@ -49,14 +49,7 @@ function serviceMaterials(file: string): MaterialsSource {
 }
 
 export function materialsRoutes(project: string, audit: AuditLog, source = serviceMaterials(join(project, "data/state/instance.json"))): Record<string, Route> {
-  const wrap = (run: Route["run"]): Route => ({ slow: true, run: async context => {
-    try { return await run(context); } catch (error) {
-      if (context.signal.aborted) throw error;
-      const problem = problemOf(error);
-      if (problem instanceof ApiProblem) throw problem;
-      throw new ApiProblem(409, "input", error instanceof Error ? error.message : "请求未完成");
-    }
-  } });
+  const wrap = (run: Route["run"]): Route => wrapRoute(run, error => error instanceof Error ? error.message : "请求未完成");
   return {
     "GET /api/materials/exclusions": wrap(({ signal }) => source.read(signal)),
     "POST /api/materials/folders": wrap(({ body, signal }) => {

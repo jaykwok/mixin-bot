@@ -152,7 +152,7 @@ export function memberTool<P extends object>(spec: MemberToolSpec<P>, options: P
     async execute(args, api, context) {
       const signal = context.abortSignal;
       const parent = sequential ? parentCallOf(api.callId) : undefined;
-      const release = parent === undefined ? undefined : await sequentialTurn(`${api.conversationId}:${parent}`, signal);
+      const release = parent === undefined ? undefined : await sequentialTurn(`${scopeKey(options.scope)}:${api.conversationId}:${parent}`, signal);
       try {
         signal?.throwIfAborted();
         let label = "成员未知";

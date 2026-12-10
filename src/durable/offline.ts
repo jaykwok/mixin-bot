@@ -12,6 +12,7 @@ import { scopeKey, spacePath, type Scope } from "../core/layout.ts";
 import { databaseSpace, IdentityDoc } from "./identity.ts";
 import { ControlsDoc } from "./inbox.ts";
 import { queueManualCompaction } from "./manual-compaction.ts";
+import { recordsOf, undelivered } from "./records.ts";
 import { openGroupStorage } from "./sqlite.ts";
 import { conversationIds } from "./conversations.ts";
 
@@ -71,6 +72,11 @@ export async function queueSpaceClear(path: string, now = Date.now()): Promise<Q
       controls.epoch = next;
       const result: QueuedClear = { scope, queued: [], waiting: [] };
       for (const phone of phones) {
+        for (const record of Object.values((await recordsOf(tx, phone)).requests)) {
+          if (record.delivery && undelivered(record)) {
+            record.delivery.abandoned = { at: now, reason: "withdrawn" };
+          }
+        }
         const waiting = controls.pending.find((control) => control.phone === phone && control.command === "/clear");
         if (waiting !== undefined) {
           waiting.receivedAt = Math.max(waiting.receivedAt, now);

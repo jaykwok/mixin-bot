@@ -4,7 +4,7 @@
 // 远程来源先限量下载到当前用户 tmp；超限本地文件由配置的外链后端分发，未配置则报大小限制。
 import { randomUUID } from "node:crypto";
 import { open, realpath, stat, unlink, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import { formatSize } from "@earendil-works/pi-coding-agent";
 import { arr, num, obj, opt, str } from "@earendil-works/pi-schema";
 import type { Member, MemberCall, MemberToolSpec } from "../durable/tools.ts";
@@ -18,6 +18,7 @@ import type { LinkNote } from "../durable/records.ts";
 import type { RelayIndex } from "../integrations/relay-index.ts";
 import { isPathInside } from "../contracts/paths.ts";
 import { realToolPath } from "./tool-path.ts";
+import { fileDigest } from "./deliverables.ts";
 import { AsyncSemaphore } from "../core/async-semaphore.ts";
 import { application } from "../core/lifecycle.ts";
 import { runtimeSetting } from "../core/runtime-config.ts";
@@ -38,7 +39,7 @@ async function withSlot<T>(signal: AbortSignal | undefined, run: (signal: AbortS
 async function localCopy(source: ResolvedSource, tempDir: string, name: string, signal?: AbortSignal): Promise<{ path: string; size: number; temporary: boolean }> {
   if (source.kind === "local") return { path: source.path, size: source.size, temporary: false };
   const data = await readBytes(source, signal);
-  const path = join(tempDir, `${randomUUID()}-${name}`);
+  const path = join(tempDir, stagedFilename(name));
   await writeFile(path, data, { flag: "wx" });
   return { path, size: data.length, temporary: true };
 }
@@ -154,12 +155,47 @@ function filenameFromSource(source: string): string {
   return sanitizeFilename(name);
 }
 
+function truncateUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let out = "", used = 0;
+  for (const ch of text) {
+    const size = Buffer.byteLength(ch, "utf8");
+    if (used + size > maxBytes) break;
+    out += ch;
+    used += size;
+  }
+  return out;
+}
+
+/** Cap a filename to `maxBytes` UTF-8 bytes without splitting surrogate pairs, preserving its extension when possible. */
+export function truncateUtf8Filename(filename: string, maxBytes = 200): string {
+  if (Buffer.byteLength(filename, "utf8") <= maxBytes) return filename;
+  const rawExt = extname(filename);
+  const ext = rawExt.length > 0 && rawExt.length < filename.length ? rawExt : "";
+  const extBytes = Buffer.byteLength(ext, "utf8");
+  if (ext && extBytes < maxBytes) {
+    const stem = truncateUtf8Bytes(filename.slice(0, -ext.length), maxBytes - extBytes).replace(/[. ]+$/g, "");
+    if (stem) return stem + ext;
+  }
+  return truncateUtf8Bytes(filename, maxBytes).replace(/[. ]+$/g, "");
+}
+
+/** Short exclusive staged filename keeping at most a bounded UTF-8 extension so long display names avoid ENAMETOOLONG. */
+export function stagedFilename(name: string): string {
+  const rawExt = extname(sanitizeFilename(name));
+  const ext = rawExt.length > 1 ? truncateUtf8Bytes(rawExt, 32).replace(/[. ]+$/g, "") : "";
+  return `${randomUUID()}${ext.length > 1 ? ext : ""}`;
+}
+
 function sanitizeFilename(filename: string): string {
-  const clean = filename
-    .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, "_")
-    .replace(/[. ]+$/g, "")
-    .trim()
-    .slice(0, 200);
+  const clean = truncateUtf8Filename(
+    filename
+      .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, "_")
+      .replace(/[. ]+$/g, "")
+      .trim(),
+    200,
+  );
   return clean || "file";
 }
 
@@ -378,9 +414,26 @@ export function sendTools(relay: RelayConfig | null | undefined, context: (membe
         });
       } else {
         registered = named ? await options.deliverable!(named) : undefined;
-        // Both filled in: fine when the source is the registered deliverable's own file (models tend to fill every
-        // parameter); two different files are not guessed between.
-        if (registered && given && !await options.deliverable!(given).then(same => same.path === registered!.path, () => false)) throw new Error(one);
+        // Both filled in: fine when source refers to the same registered content (models tend to fill every
+        // parameter); two different files are not guessed between, even when they share a basename.
+        if (registered && given) {
+          let same = false;
+          try {
+            const candidate = await resolveSource(given, options.workspaceDir, options.tempDir, signal, options.extraRoots);
+            if (candidate.kind === "local" && candidate.size === (await stat(registered.path)).size) {
+              const [candidateDigest, registeredDigest] = await Promise.all([
+                fileDigest(candidate.path, signal),
+                fileDigest(registered.path, signal),
+              ]);
+              same = candidateDigest === registeredDigest;
+            }
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+              same = await options.deliverable!(given).then(found => found.path === registered!.path, () => false);
+            }
+          }
+          if (!same) throw new Error(one);
+        }
       }
       const origin = registered?.path ?? given!;
       const resolved = await resolveSource(origin, options.workspaceDir, options.tempDir, signal, options.extraRoots);

@@ -16,7 +16,7 @@
 
 ## 改页
 
-`document_patch` 使用 inspect 的 `digest` 和 `part`、`paragraph`、`before`、`after` 定位修改；可处理分散在多个文字片段中的短语，只改实际变化的字符，其余文字保留原格式。长度不同的修改跨越不同格式（含链接）时工具报错，按格式片段拆成多项编辑。替换不改变文本框尺寸。内容变长时要检查是否溢出。普通段落、表格文字、备注可定位；母版文字影响多个页面，谨慎修改。
+`document_patch` 使用 inspect 的 `digest` 和 `part`、`paragraph`、`before`、`after` 定位修改；可处理分散在多个文字片段中的短语，只改实际变化的字符，其余文字保留原格式。长度不同的修改跨越不同格式（含链接）时工具报错，按格式片段拆成多项编辑。替换不改变文本框尺寸。内容变长时要检查是否溢出。仅普通幻灯片段落、表格文字和备注可定位修改；母版和版式文字不支持通过 `document_inspect` / `document_patch` 编辑。
 
 改完后检查：旧客户名、绝对化承诺（“零风险”“全覆盖”）、历史日期与版本条件、占位文字。
 
@@ -25,7 +25,7 @@
 判断、汇合、回退这类流程图不用手写形状：用 Mermaid 子集描述，由本 skill 自带的 `scripts/flowchart.py`（与 SKILL.md 同目录下的 `scripts/`）做分层布局，画成可编辑的原生形状和连接线，颜色沿用母版主题。
 
 - **新页**：在 `document_build` 或 `content` 项的 Markdown 里写 ```` ```mermaid ```` 代码块，工具自动画在该页标题与引导文字之下（约定见 [build.md](build.md)）。
-- **现有页**：把 Mermaid 写到 `$PI_USER_TMP/flow.mmd`，再传入 `document_build` / `document_compose` / `document_patch` 返回的精确 `output` 路径（`<skill目录>` 换成 SKILL.md 所在目录的绝对路径）：
+- **现有页**：把 Mermaid 写到 `$PI_USER_TMP/flow.mmd`，再传入 `document_build` / `document_compose` / `document_patch` 返回的精确 `output` 路径（`<skill目录>` 换成 SKILL.md 所在目录的绝对路径；隔离任务模式下须通过 `input_paths` 显式声明 `flow.mmd` 和该 `output` 路径）：
 
 ```sh
 "$PI_PYTHON" "<skill目录>/scripts/flowchart.py" "$PI_USER_TMP/flow.mmd" \
@@ -53,7 +53,7 @@ A -.-> L[(留存日志)]              -.-> 虚线，==> 粗线，--- 无箭头
 
 ## 需要脚本的布局调整
 
-直接在 `bash` 中用 `"$PI_PYTHON" "$PI_USER_TMP/adjust.py" "<上一步返回的 output 路径>"` 执行（工具每次在独立作业子目录生成文件，输入必须传上一步返回的 `output` 路径）。以下起点在成稿副本上调整一页的文本框并加一张图：
+直接在 `bash` 中用 `"$PI_PYTHON" "$PI_USER_TMP/adjust.py" "<上一步返回的 output 路径>"` 执行（工具每次在独立作业子目录生成文件，输入必须传上一步返回的 `output` 路径；隔离任务模式下每条命令的 `$PI_USER_TMP` 独立，不能依赖 `tmp.rglob` 扫描前序产物，须将脚本、图片和 `output` 路径显式列入 `input_paths`）。以下起点在成稿副本上调整一页的文本框并加一张图：
 
 ```python
 import os

@@ -15,7 +15,7 @@
 在开发者后台准备：
 
 1. 新建企业自建应用（首次使用需单位超级管理员先登录后台并添加开发者成员），在应用中启用机器人能力。
-2. 记下 AppID 和 AppSecret，首次部署向导会要求填写；环境默认“线上”，只有使用预发环境时才改。
+2. 记下 AppID 和 AppSecret，首次部署向导会要求填写；环境默认 `production`（控制台显示“生产环境”，命令行向导显示“线上（默认）”），只有使用 `staging`（控制台“预发布环境” / 命令行“预发”）时才改。
 3. 权限按最小化授予：
    - 必需：`basic:appBasic`（应用基础信息）、`basic:chat:single`（机器人单聊消息）、`basic:chat:group`（机器人群聊消息）、`getAccess:addressBookRange`（通讯录权限范围）、`file:tempStorage`（临时文件上传下载），以及通讯录的部门列表与部门成员读取权限。
    - 建议移除：通讯录的增删改员工和部门（`addressbook:user`、`addressbook:dept`）、用户同步（`addressbook:sync`）和公众号推文。凭据保存在服务器上，Windows 原生部署时 `bash` 工具拥有运行账户的权限且能联网，出错的模型可能调用这些写接口；本项目只读通讯录。
@@ -29,10 +29,10 @@
 
 | 方式 | 主机要求 | 文档解析环境 |
 | --- | --- | --- |
-| Windows 原生 | Bun 1.4.4+、Git for Windows 的 GNU Bash（找到的若是 WSL 启动器 `System32\bash.exe` 或 `WindowsApps\bash.exe`，bash 工具会拒绝运行）、原生 `uv.exe`；在管理员 PowerShell 中启动控制台 | Python 3.14 共享文档环境按需准备；Word/PPT 预览另需 LibreOffice |
-| Linux / Docker | glibc Linux、Git、Bun 1.4.4+、Docker Engine、Bash、curl、coreutils、util-linux 的 `flock` 和 `setpriv`；rootful Docker 由 root 启动控制台、部署和升级，rootless Docker 由其所属用户 | 镜像预装 Python 3.14、锁定的文档库、LibreOffice 和中文字体 |
+| Windows 原生 | Bun 1.4.5+、Git for Windows 的 GNU Bash（找到的若是 WSL 启动器 `System32\bash.exe` 或 `WindowsApps\bash.exe`，bash 工具会拒绝运行）、原生 `uv.exe`；在管理员 PowerShell 中启动控制台 | Python 3.14 共享文档环境按需准备；Word/PPT 预览另需 LibreOffice |
+| Linux / Docker | glibc Linux、Git、Bun 1.4.5+、Docker Engine、Bash、curl、coreutils、util-linux 的 `flock` 和 `setpriv`；rootful Docker 由 root 启动控制台、部署和升级，rootless Docker 由其所属用户 | 镜像预装 Python 3.14、锁定的文档库、LibreOffice、中文字体和彩色 Emoji 字体（`fonts-noto-color-emoji`） |
 
-Linux 工具进程监督需要访问 `/proc`；不支持 Alpine/musl。应用和命令行的配置向导运行在镜像内。宿主机上的 Bun 运行[网页控制台](console.md)和部署、升级、运维的宿主侧核心。rootful Docker 下控制台以 root 运行，首次部署前的校验和依赖安装以项目目录属主的身份运行（经 `setpriv` 切换），所以 Bun 要装在 root 和属主都能执行的位置，例如 `/usr/local/bin`。命令行入口 `ops.sh` 在 `PATH` 上找不到 Bun 时，首次运行会从 GitHub 下载固定版本 Bun 1.4.4 到项目的 `.console/bun`，按脚本内置的 SHA-256 核对后才使用，为此需要 `curl`、`unzip`、`sha256sum` 和对 github.com 的 HTTPS 访问。
+Linux 工具进程监督需要访问 `/proc`；不支持 Alpine/musl。应用和命令行的配置向导运行在镜像内。宿主机上的 Bun 运行[网页控制台](console.md)和部署、升级、运维的宿主侧核心。rootful Docker 下控制台以 root 运行，首次部署前的校验和依赖安装以项目目录属主的身份运行（经 `setpriv` 切换），所以 Bun 要装在 root 和属主都能执行的位置，例如 `/usr/local/bin`。命令行入口 `ops.sh` 在 `PATH` 上找不到 Bun 时，首次运行会从 GitHub 下载固定版本 Bun 1.4.5 到项目的 `.console/bun`，按脚本内置的 SHA-256 核对后才使用，为此需要 `curl`、`unzip`、`sha256sum` 和对 github.com 的 HTTPS 访问。
 
 rootful Docker（以 root 运行的默认安装）下，部署、升级、继续和回滚都要由 root 执行，控制台用 `sudo bun run console` 启动：只有 root 能完整查看镜像存储所在磁盘的剩余空间，并按服务的身份给新建的文件设置属主。docker 组中的普通用户在环境检查中即被拒绝，不会构建或停机，入口也不会自动 sudo。rootless Docker 由它所属的普通用户运行，不要用 sudo。
 
@@ -44,7 +44,7 @@ rootful Docker（以 root 运行的默认安装）下，部署、升级、继续
 
 ### Python 与文档预览
 
-Python 小版本范围固定为 `>=3.14,<3.15`，补丁版本由 uv 选择，依赖由 `uv.lock` 锁定。Windows 原生部署默认使用 `data/runtime/document-env/`，首次使用时按需 `uv sync`；依赖从下载缓存复制安装。Linux Docker 的文档任务使用任务镜像内预装的 `/app/.venv`，无需在服务容器里另建共享环境。
+Python 小版本范围固定为 `>=3.14,<3.15`，补丁版本由 uv 选择，依赖由 `uv.lock` 锁定。Windows 原生部署默认将虚拟环境建在 `data/runtime/document-env/`，uv 托管的 Python 默认安装在 `data/runtime/python/`（可通过 `UV_PYTHON_INSTALL_DIR` 覆盖），首次使用时按需 `uv sync`；依赖从下载缓存复制安装。Linux Docker 的文档任务使用任务镜像内预装的 `/app/.venv`，无需在服务容器里另建共享环境。
 
 原生部署可用 `BOT_DOCUMENT_ENV` 指定现成环境（控制台「资料与文档 → 文档处理」中的「共享文档环境覆盖」）；留空使用 `data/runtime/document-env`。默认环境缺失或与依赖锁不符时由 uv 准备，首次使用可能需要联网下载 Python 和依赖。隔离任务固定使用镜像内环境，不使用此覆盖。生成文件保留在成员 tmp，环境目录只存工具依赖。
 
@@ -63,7 +63,7 @@ Remove-Item Env:UV_PROJECT_ENVIRONMENT
 
 未启用隔离的 Linux 原生运行环境中，同等操作为 `UV_PROJECT_ENVIRONMENT="$PWD/data/runtime/document-env" uv sync --locked --no-dev --no-install-project`，成功后运行 `bun src/agent/document-manifest.ts . "$PWD/data/runtime/document-env"`。环境标记记录预期配置，运行时还会核对实际解释器、依赖版本和导入结果。
 
-Windows 若需 Word/PPT 预览，从 [LibreOffice 官网](https://www.libreoffice.org/download/download-libreoffice/)安装。在控制台「资料与文档 → 文档处理」的「LibreOffice 程序路径」中填写程序的绝对路径，例如 `C:/Program Files/LibreOffice/program/soffice.exe`；便携版填写其 `program/soffice.exe` 的绝对路径。留空时先从服务账户的 PATH 查找 `soffice`、`libreoffice`，Windows 再查标准安装目录。Linux 同样可设置，如 `/usr/bin/soffice`；隔离任务须填写任务容器内已存在的程序路径，Docker 镜像预装 LibreOffice，通常保持自动查找即可。指定路径无效时会报错，请修正或恢复自动查找。变更后重启服务。PDF 预览直接使用 Python 库。预览字体取自运行主机，建议安装与客户模板一致的字体；Docker 提供 Noto CJK。缺少 LibreOffice 时仍可编辑和组装文件，工具会明确报告未完成视觉检查。
+Windows 若需 Word/PPT 预览，从 [LibreOffice 官网](https://www.libreoffice.org/download/download-libreoffice/)安装。在控制台「资料与文档 → 文档处理」的「LibreOffice 程序路径」中填写程序的绝对路径，例如 `C:/Program Files/LibreOffice/program/soffice.exe`；便携版填写其 `program/soffice.exe` 的绝对路径。留空时先从服务账户的 PATH 查找 `soffice`、`libreoffice`，Windows 再查标准安装目录。Linux 同样可设置，如 `/usr/bin/soffice`；隔离任务须填写任务容器内已存在的程序路径，Docker 镜像预装 LibreOffice，通常保持自动查找即可。指定路径无效时会报错，请修正或恢复自动查找。变更后重启服务。PDF 预览直接使用 Python 库。预览字体取自运行主机，建议安装与客户模板一致的字体；Docker 提供 Noto CJK 和 Noto Color Emoji（`fonts-noto-color-emoji`）。缺少 LibreOffice 时仍可编辑和组装文件，工具会明确报告未完成视觉检查。
 
 只读 Docker 容器需要可写的 `/tmp`，例如 `--tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777`；部署已提供该挂载。LibreOffice 的 Unix 进程通信文件使用 `/tmp`，仅设置 `TMPDIR` 无法代替它。每次转换的 LibreOffice 用户配置（profile）放在系统临时目录下单独创建的目录（容器内即该 `/tmp`），任务结束、失败或取消后删除，文档工具同时最多两次转换；缓存和输出放在本次任务临时目录。Windows 服务账户的 TEMP 应使用较短路径，以符合 LibreOffice 对 profile 路径的要求。转换错误会保留 LibreOffice 的诊断输出。
 
@@ -131,22 +131,27 @@ git switch -c main
 
 首次部署在控制台向导里填写模型配置。已部署的实例用控制台「模型 → 编辑配置」或 `model-configure` 修改：填写期间机器人照常运行，确认后短暂停机写入并恢复原运行状态，写入或启动失败时恢复原配置，见[重新配置模型](operations.md#重新配置模型)。没有部署的本地开发环境直接运行 `bun run configure`（先停止本地服务）。
 
-模型配置全部落在 Pi 自己的两个文件里，格式和校验都归 Pi：`data/config/models.json` 声明服务商、凭证和模型，`data/runtime/pi/settings.json` 记录选中的服务商、模型和思考强度（Pi 的 `defaultProvider` / `defaultModel` / `defaultThinkingLevel`）。每个实例固定用一个模型，不在运行中切换。控制台的模型表单分「内置服务商目录」和「自定义模型」两种，终端向导（`model-configure`、`bun run configure`）同样提供两种方式：
+模型配置落在 Pi 管理的三个文件里，格式和校验都归 Pi：`data/runtime/pi/settings.json` 记录选中的服务商、模型和思考强度（Pi 的 `defaultProvider` / `defaultModel` / `defaultThinkingLevel`）；`data/runtime/pi/auth.json` 保存内置服务商的 API 密钥和官方 OAuth 令牌（权限 `0600`）；`data/config/models.json` 声明自定义服务商配置（含端点、协议、API 密钥和模型定义）及可选的内置模型覆盖（`modelOverrides`）。每个实例固定用一个模型，不在运行中切换。控制台的模型表单分「内置服务商目录」和「自定义模型」两种，终端向导（`model-configure`、`bun run configure`）同样提供两种方式：
 
-- **Pi 内置服务商**：从支持 API Key 的服务商中选择、填 Key，再从刷新后的目录选模型。地址、协议、工具兼容和模型能力由 Pi 随包目录或服务商动态目录提供，不复制到 `models.json`。同一厂商的不同站点、区域或套餐可能使用不同服务商 ID，请按实际账号选择；可选项以向导当前列出的为准。
+- **Pi 内置服务商**：选择服务商，按其支持的方式保存 API 密钥或完成官方 OAuth 账号登录（均立即写入 `data/runtime/pi/auth.json`），再从刷新后的目录选模型。地址、协议、工具兼容和模型能力由 Pi 随包目录或服务商动态目录提供，不复制到 `models.json`。同一厂商的不同站点、区域或套餐可能使用不同服务商 ID，请按实际账号选择；可选项以向导当前列出的为准。
 - **自定义服务商**：填 provider id、协议、地址和 Key，向导按端点自己返回的清单（OpenAI 兼容为 `GET {baseUrl}/models`）列出模型供选择；端点列不出来时退回手填 id。选中的 id 若在 Pi 目录里有同名模型，上下文、能力和价格会用它预填，由你核对后落盘——中转站的实际价格和限制可能与原厂不同。协议选项来自 Pi 已注册的 api 实现。
 
-内置方式的最小 `models.json` 只需凭证：
+使用内置服务商时无需把 API 密钥写进 `data/config/models.json`（通过控制台或向导写入 `data/runtime/pi/auth.json`；没有自定义服务商或 `modelOverrides` 时 `models.json` 可为 `{"providers": {}}`）。自定义服务商的最小 `models.json` 如下：
 
 ```json
 {
   "providers": {
-    "YOUR_PROVIDER_ID": { "apiKey": "YOUR_API_KEY" }
+    "my-gateway": {
+      "baseUrl": "https://gateway.example.com/v1",
+      "api": "openai-completions",
+      "apiKey": "$MY_GATEWAY_API_KEY",
+      "models": [{ "id": "your-model-id" }]
+    }
   }
 }
 ```
 
-`apiKey` 也可以写成 `$ENV_VAR`、`${VAR}` 或 `!command`，由 Pi 解析。实例不读取磁盘 `auth.json`，凭证统一从 `models.json` 接入。重新运行向导时，`models.json` 里的其他服务商原样保留（例如 `auxiliary.json` 引用的服务商）。所选的自定义服务商在地址和协议都不变时整条保留，包括 `headers`、`compat`、`authHeader`、`modelOverrides`、其他模型，以及同一模型上未询问的原生字段（如模型级 `headers`、`thinkingLevelMap`、`samplingParams`）；换了地址或协议时，这些字段不带到新端点。所选的内置服务商只保存 Key，使用 Pi 当前的官方资料。向导在暂存目录中完成配置和校验，取消时保留当前配置，提交失败会恢复原文件。
+内置服务商的 API 密钥与官方 OAuth 令牌统一保存在 Pi 官方 `data/runtime/pi/auth.json`（权限 `0600`；API 密钥支持直接填写、`$ENV_VAR`、`${ENV_VAR}` 或 `!command`，其中只读离线校验与内置目录读取只展开 `$ENV_VAR` / `${ENV_VAR}`，**不执行** `!command` 项），在控制台或配置向导中保存、登录或移除时**立即写入**，独立于模型选型草稿；运行中的服务在刷新 OAuth 令牌时会加锁写回该文件，请与 `models.json` 一并按秘密文件备份。自定义服务商的配置与 `apiKey`（同样支持直接 Key、`$ENV_VAR`、`${ENV_VAR}` 或 `!command`）仍保存在 `data/config/models.json` 并随草稿流程提交（已有的旧内置 `apiKey` 仍兼容读取，在控制台或向导重新保存或登录后切到 `auth.json`）。重新运行向导时，`models.json` 里的其他服务商原样保留（例如 `auxiliary.json` 引用的服务商）。所选的自定义服务商在地址和协议都不变时整条保留，包括 `headers`、`compat`、`authHeader`、`modelOverrides`、其他模型，以及同一模型上未询问的原生字段（如模型级 `headers`、`thinkingLevelMap`、`samplingParams`）；换了地址或协议时，这些字段不带到新端点。向导的模型选型与目录缓存在暂存目录中完成和校验，取消时只保留原选型与缓存（不会回滚已写入 `auth.json` 的内置凭据），提交失败会恢复原文件。
 
 后续换模型或凭证按上文的方式修改（部署的实例用控制台或 `model-configure`，本地开发用 `bun run configure`），所选思考强度会同步清除该模型原有的级别覆盖。
 
@@ -170,7 +175,7 @@ Pi Durable 的引擎策略独立保存在 `data/runtime/pi/settings.json`；原�
 | `BOT_HOST` | 127.0.0.1 | 只接受回环地址 `127.0.0.1`、`::1` 或 `localhost`；HTTP 只供本机管理 |
 | `WORKSPACE_ROOT` | workspace | 共享资料目录；可指向已存在的外置目录，服务只读，部署不创建、不改属主。首次部署和重新部署时选择（命令行部署用同名环境变量，见[命令行部署的选项](operations.md#命令行部署的选项)），见[数据目录](#数据目录) |
 | `BOT_MAX_ACTIVE_REQUESTS` | 32 | 1–1000，普通请求总量 |
-| `BOT_ACKNOWLEDGE_IDLE_MINUTES` | 30 分钟 | 0–1440 分钟，0 关闭。单聊：成员第一次提问或超过这段时间没有对话后的第一条提问，先回“收到，正在处理”；群聊：回过这句后，这段时间内群里任何人的提问都不再回 |
+| `BOT_ACKNOWLEDGE_IDLE_MINUTES` | 30 分钟 | 0–1440 分钟，0 关闭。大于 0 时，快速回复不先发回执；处理超过 10 秒仍未返回时，发送轻量进度提示（含 `/status` 查看进度与 `/stop` 取消说明） |
 | `BOT_BASH_TIMEOUT` | 600 秒 | 10–3600 秒；工具可声明其他时限，最高 3600 秒 |
 | `BOT_RUN_TIMEOUT_SECONDS` | 1200 秒 | 10–7200 秒，覆盖准备、模型、工具与最终交付 |
 | `BOT_MODEL_IDLE_TIMEOUT_SECONDS` | 180 秒 | 10–7200 秒；模型等待或输出期间连续无有效进展的上限 |
@@ -205,7 +210,7 @@ Pi Durable 的引擎策略独立保存在 `data/runtime/pi/settings.json`；原�
 ```text
 data/
 ├── config/
-│   ├── models.json            Pi 原生服务商、凭据与模型定义
+│   ├── models.json            Pi 自定义服务商（含凭据与模型定义）及内置模型覆盖
 │   ├── runtime.json           持久运行设置
 │   ├── app-bot.json           应用机器人 AppID、AppSecret 与环境（0600）
 │   ├── relay.json             可选大文件分发配置
@@ -234,10 +239,13 @@ data/
 │   ├── push-files/<推送>/     推送附件的副本；推送作废或删除后清理，结束满 30 天后清理
 │   └── ...                    部署状态与维护租约
 └── runtime/
-    ├── pi/settings.json       Pi 选型与 Durable 原生运行策略（需备份）
+    ├── pi/
+    │   ├── settings.json      Pi 选型与 Durable 原生运行策略（需备份）
+    │   └── auth.json          内置服务商 API 密钥与官方 OAuth 令牌（0600，按秘密配置备份）
     ├── mcp/                   可选 MCP OAuth 凭证（按秘密配置备份）
     ├── models-store.json      模型目录缓存，动态目录服务商离线启动时需要
     ├── document-env/          原生部署的共享文档环境，按需准备，可重建
+    ├── python/                原生部署默认由 uv 安装的 Python 目录，可重建
     └── ...                    其余 Pi 资源与启动脚本，可重建
 workspace/                     默认共享资料目录（随代码提供；WORKSPACE_ROOT 可指向外置目录），模型只读
 backup/                        为了能撤销某个操作而留的；清理用 backup-scan / backup-clean，别手动删
@@ -254,9 +262,9 @@ logs/                          应用日志与操作日志
 
 历史、统计和临时文件命令按会话空间选择：群用群号，配合 `--group-id`（原始群号）或 `--storage-segment`（已编码目录段），两者互斥；单聊空间用 `--direct`（`stat`、`tmp-*` 的 `--group` 写 `direct`）。PowerShell 包装器对应 `-GroupId` / `-StorageSegment` / `-Direct`。未指定时自动判断，遇到两个不同群同时匹配则拒绝操作。控制台会传入明确的目录段。
 
-建议正常停机后备份整个 `data/`，并单独备份共享资料目录（默认 `workspace/`，或外置目录）。`data/runtime/pi/settings.json` 是必须保留的模型选型；`data/runtime/models-store.json` 也应随配置备份，动态目录服务商依赖它离线启动，移除后需重新运行向导联网刷新。SQLite 使用 WAL，运行中只复制主 `.sqlite` 文件可能遗漏数据。
+建议正常停机后备份整个 `data/`，并单独备份共享资料目录（默认 `workspace/`，或外置目录）。除 `data/config/` 外，`data/runtime/pi/settings.json` 是必须保留的模型选型，`data/runtime/pi/auth.json`（内置服务商 API 密钥与 OAuth 令牌）和 `data/runtime/mcp/`（如启用了 MCP HTTP OAuth）需按秘密文件一并备份，`data/runtime/models-store.json` 也应随配置备份，动态目录服务商依赖它离线启动，移除后需重新运行向导联网刷新。SQLite 使用 WAL，运行中只复制主 `.sqlite` 文件可能遗漏数据。
 
-空间库和 tmp 里的结果文件必须作为同一批数据备份；只有数据库不能恢复图片、附件或全文。停机后可运行 `bun ops/tools/data-backup.ts backup <新目录>`：取得维护租约、检查并 checkpoint 所有数据库，再复制 `state`、`conversations`、`tmp`、`index`（共享资料目录不在内，tmp 归档和诊断快照跳过），写入逐文件 SHA-256 清单。配置、密钥、模型目录缓存和选型仍需另行备份。恢复命令 `bun ops/tools/data-backup.ts restore <备份目录> <空暂存项目>` 先验证全部摘要，再复制到空目录并检查 SQLite；配置补齐后运行 `bun ops/tools/data-current.ts validate --project <暂存项目>`，验收通过再切换。恢复工具不会覆盖正在使用的数据。
+空间库和 tmp 里的结果文件必须作为同一批数据备份；只有数据库不能恢复图片、附件或全文。停机后可运行 `bun ops/tools/data-backup.ts backup <新目录>`：取得维护租约、检查并 checkpoint 所有数据库，再复制 `state`、`conversations`、`tmp`、`index`（共享资料目录不在内，tmp 归档和诊断快照跳过），写入逐文件 SHA-256 清单。配置、密钥、模型目录缓存和选型（`data/config/`、`data/runtime/pi/auth.json`、`data/runtime/mcp/`、`data/runtime/pi/settings.json` 与 `data/runtime/models-store.json`）仍需另行备份。恢复命令 `bun ops/tools/data-backup.ts restore <备份目录> <空暂存项目>` 先验证全部摘要，再复制到空目录并检查 SQLite；配置补齐后运行 `bun ops/tools/data-current.ts validate --project <暂存项目>`，验收通过再切换。恢复工具不会覆盖正在使用的数据。
 
 Windows 启动器对非零退出等待 60 秒后启动新进程，最多重试 999 次，正常退出不重试；停止机器人也会停止启动器。此退避让旧服务租约有时间过期。修改代码后需按正常部署流程更新启动器；运行中的服务不会自动切换到这份代码。
 
@@ -313,7 +321,7 @@ Windows 启动器对非零退出等待 60 秒后启动新进程，最多重试 9
 
 ## 数据版本与升级
 
-当前程序版本 0.1.0、数据格式 1，Pi 精确锁为 1.8.0（会话库为 Durable SQLite schema 3，统计账本为 schema 1）。部署与升级按部署记录 `data/state/data-version.json` 判断：没有记录也没有数据时全新安装；记录有效且数据格式一致时正常升级；有数据但没有有效记录，或记录损坏、缺字段、格式不受支持时拒绝，现场保留。部署记录还登记数据所属的应用（平台环境与 AppID），换应用或环境时拒绝。未来数据格式变更时需在新目录全新部署，保存下来的统计账本可恢复到新部署的空账本（见[恢复统计](data-migrations.md#恢复统计)）。完整规则见[版本与数据格式](data-migrations.md)。
+当前程序版本 0.1.0、数据格式 1，Pi 精确锁为 1.9.0（会话库为 Durable SQLite schema 3，统计账本为 schema 1）。部署与升级按部署记录 `data/state/data-version.json` 判断：没有记录也没有数据时全新安装；记录有效且数据格式一致时正常升级；有数据但没有有效记录，或记录损坏、缺字段、格式不受支持时拒绝，现场保留。部署记录还登记数据所属的应用（平台环境与 AppID），换应用或环境时拒绝。未来数据格式变更时需在新目录全新部署，保存下来的统计账本可恢复到新部署的空账本（见[恢复统计](data-migrations.md#恢复统计)）。完整规则见[版本与数据格式](data-migrations.md)。
 
 还没有通讯录同步范围的部署（没有 `data/config/directory.json`）升级时必须在停机前选择，选定之前升级不会继续；要继续同步整个通讯录也得明确选它。控制台升级在预览前选择；命令行升级的规则见[命令行部署的选项](operations.md#命令行部署的选项)。
 

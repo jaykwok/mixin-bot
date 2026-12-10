@@ -120,6 +120,13 @@ export async function clearPendingMcpChallenge(server: McpServerConfig, stateRoo
   });
 }
 
+/** Remove saved OAuth state (tokens and client registration) for this server. */
+export async function clearMcpOAuthState(server: McpServerConfig, stateRoot = DEFAULT_OAUTH_STATE_ROOT): Promise<boolean> {
+  assertOAuthServer(server);
+  try { await unlink(join(stateRoot, `${server.name}.json`)); return true; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+}
+
 /**
  * Per-server OAuth state store under `stateRoot`:
  * - Scopes persisted credentials strictly to the exact normalized `serverUrl` (even when `createMcpAuthProvider.token()`

@@ -165,3 +165,40 @@ test("a junction or symlink in place of the profile is refused and preserves its
     await rm(foreign, { recursive: true, force: true }); await fixture.cleanup();
   }
 });
+
+test("recovery skips vanished, corrupt, and identity-mismatched receipts while still cleaning valid stale ones", async () => {
+  const fixture = await tempFixture("office-isolate-"), journal = join(fixture.root, ".office-jobs");
+  await mkdir(journal);
+  const tempRoot = await realpath(fixture.root), systemRoot = await realpath(tmpdir());
+  const corrupt = "1111111111111111.json";
+  const mismatched = "2222222222222222.json";
+  const vanished = "3333333333333333.json";
+  const validId = "4444444444444444";
+  const validPath = join(systemRoot, `mixin-office-${validId}`);
+  const validReceipt = { version: 1, id: validId, owner: "b".repeat(32), pid: 2147483647, tempRoot, systemRoot };
+  await mkdir(validPath);
+  await writeFile(join(validPath, ".mixin-office-owner.json"), JSON.stringify(validReceipt));
+  await writeFile(join(journal, corrupt), "{not-json");
+  await writeFile(join(journal, mismatched), JSON.stringify({ ...validReceipt, id: "deadbeefdeadbeef" }));
+  await writeFile(join(journal, vanished), JSON.stringify({ ...validReceipt, id: "3333333333333333" }));
+  await writeFile(join(journal, `${validId}.json`), JSON.stringify(validReceipt));
+
+  const openOrig = fsPromises.open;
+  const spy = spyOn(fsPromises, "open").mockImplementation((async (...args: Parameters<typeof fsPromises.open>) => {
+    if (String(args[0]).endsWith(vanished)) {
+      await rm(String(args[0]), { force: true });
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    }
+    return openOrig(...args);
+  }) as never);
+  try {
+    expect(await recoverOfficeProfiles(fixture.root)).toBe(1);
+    expect(existsSync(validPath)).toBe(false);
+    const remaining = (await readdir(journal)).sort();
+    expect(remaining).toEqual([corrupt, mismatched]);
+  } finally {
+    spy.mockRestore();
+    await rm(validPath, { recursive: true, force: true });
+    await fixture.cleanup();
+  }
+});

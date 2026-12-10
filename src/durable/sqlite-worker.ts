@@ -63,7 +63,7 @@ function execute(command: Command): unknown {
     try {
       for (const statement of statements.values()) statement.finalize();
       statements.clear();
-      // Best effort: this is the only SQL thread, so it never waits for a reader. A path that needs the log empty checks its own TRUNCATE.
+      // Best effort: busy_timeout = 0 avoids blocking close while a read-only connection (e.g. ReadChannel) holds a WAL snapshot. A path that needs the log empty checks its own TRUNCATE.
       db.run("PRAGMA busy_timeout = 0");
       db.run("PRAGMA wal_checkpoint(TRUNCATE)");
     } finally { db.close(false); }

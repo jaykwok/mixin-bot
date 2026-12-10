@@ -586,7 +586,6 @@ def word_image_contexts(document, context_chars=80):
 
 def images(request):
     """Extract embedded raster images (and optional cropped page regions) as reusable assets."""
-    import hashlib
     import io
     from PIL import Image
     source = Path(request["source"])

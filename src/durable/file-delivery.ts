@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { deleteSnapshots, fileDigest, freezeFile } from "../agent/deliverables.ts";
-import { readBytes, SendNotConfirmed, type SendToolsOptions } from "../agent/send-tools.ts";
+import { readBytes, SendNotConfirmed, stagedFilename, type SendToolsOptions } from "../agent/send-tools.ts";
 import { NATIVE_FILE_MAX_BYTES } from "../core/config.ts";
 import type { Member, MemberCall } from "./tools.ts";
 import { memberRecords, recordsOf, type FileSend } from "./records.ts";
@@ -29,7 +29,7 @@ export function fileDelivery(member: Member, call: MemberCall, item: Active, max
       if (source.kind === "remote") {
         const data = await readBytes(source, signal);
         await mkdir(storageDir, { recursive: true, mode: 0o700 });
-        download = join(storageDir, `${randomUUID()}-${name}`);
+        download = join(storageDir, stagedFilename(name));
         await writeFile(download, data, { flag: "wx" });
         source = { kind: "local", path: download, size: data.length };
       }

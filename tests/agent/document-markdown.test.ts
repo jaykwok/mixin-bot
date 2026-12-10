@@ -78,6 +78,18 @@ code
     const runs = (parsed.blocks[0] as Extract<typeof parsed.blocks[number], { type: "paragraph" }>).runs;
     expect(runs).toEqual([{ text: "说明文字与图片同页。\n第二行" }]);
   });
+
+  test("preserves GFM strikethrough runs including nested inline formatting", () => {
+    const parsed = markdownToBlocks("保留 ~~旧报价~~ 与 **~~废弃方案~~**。");
+    const runs = (parsed.blocks[0] as Extract<typeof parsed.blocks[number], { type: "paragraph" }>).runs;
+    expect(runs).toEqual([
+      { text: "保留 " },
+      { text: "旧报价", strike: true },
+      { text: " 与 " },
+      { text: "废弃方案", bold: true, strike: true },
+      { text: "。" },
+    ]);
+  });
 });
 
 describe("document markdown layout directives", () => {

@@ -3,7 +3,7 @@ import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFil
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { configurationForm, configurationSnapshot, assertConfigurationBase,
-  editConfiguration, modelListRequest, type ConfigurationKind, type ConfigurationSnapshot } from "../config/configuration-form.ts";
+  editConfiguration, modelListRequest, readAuthSummary, type ConfigurationKind, type ConfigurationSnapshot } from "../config/configuration-form.ts";
 import { writeAtomic } from "./console-state.ts";
 import { configurationDigest, parseConfigurationDraft, type ConfigurationDraft } from "../config/configuration-draft.ts";
 import { readConfigurationState } from "../../src/core/configuration-state.ts";
@@ -61,7 +61,8 @@ export class ConfigurationDrafts {
   }
   view(id: string, session: string) {
     const draft = this.owned(id, session);
-    return { id, revision: draft.revision, expiresAt: draft.expiresAt, form: configurationForm(draft.next),
+    const auth = draft.next.kind === "models" ? readAuthSummary(this.project) : undefined;
+    return { id, revision: draft.revision, expiresAt: draft.expiresAt, form: configurationForm(draft.next, auth),
       validated: draft.validated?.digest === configurationDigest(draft), summary: draft.validated?.summary ?? [] };
   }
   private readIfPresent(id: string): ConfigurationDraft | undefined {

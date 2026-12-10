@@ -105,4 +105,6 @@ async function main(args: string[]): Promise<number> {
     default: usage(); return 0;
   }
 }
-process.exit(await main(process.argv.slice(2)).catch(error => { console.error((error as Error).message); return 1; }));
+if (import.meta.main) {
+  process.exit(await main(process.argv.slice(2)).catch(error => { console.error((error as Error).message); return 1; }));
+}

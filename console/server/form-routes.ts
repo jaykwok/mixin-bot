@@ -5,7 +5,7 @@ import { RUNTIME_DEFAULTS, RUNTIME_RANGES } from "../../src/core/runtime-schema.
 import { RUNTIME_GROUPS } from "../../ops/core/runtime-options.ts";
 import { changeScope, describeDepartments, listDepartments, readServiceStatus } from "../../ops/tools/directory-admin.ts";
 import type { AuditLog } from "./audit.ts";
-import { ApiProblem, type Route } from "./routes.ts";
+import { ApiProblem, wrapRoute, type Route } from "./routes.ts";
 import { fields, textParam } from "../../ops/core/operations.ts";
 import { scanTmp } from "../../src/lib/tmp-scan.ts";
 import { maskUser, spaceLabel } from "../../ops/lib/format.ts";
@@ -56,12 +56,7 @@ export class FormRoutes {
       if (!view || view.session !== session) throw new ApiProblem(410, "view-gone", "部门列表已失效，请重新读取部门树");
       return view;
     };
-    const wrap = (run: Route["run"]): Route => ({ slow: true, run: async context => {
-      try { return await run(context); } catch (error) {
-        if (context.signal.aborted || error instanceof ApiProblem) throw error;
-        throw new ApiProblem(409, "input", error instanceof Error ? error.message : "请求未完成");
-      }
-    } });
+    const wrap = (run: Route["run"]): Route => wrapRoute(run, error => error instanceof Error ? error.message : "请求未完成");
     return {
       "GET /api/storage/scopes": wrap(async ({ session, signal, sessionAlive }) => {
         const rows = await scanTmp(join(this.project, "data")); signal.throwIfAborted();

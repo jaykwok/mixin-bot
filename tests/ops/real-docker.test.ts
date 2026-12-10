@@ -38,7 +38,7 @@ const layouts = (["default", "external"] as const).filter(layout =>
 const baseImage = /^FROM\s+(oven\/bun:\S+)/m.exec(readFileSync(join(project, "Dockerfile"), "utf8"))?.[1] ?? "";
 // Scripts must take the Docker path of a host without Bun (validate-models falls back to the image).
 const hostPath = (process.env.PATH ?? "").split(":").filter(dir => dir && !existsSync(join(dir, "bun"))).join(":");
-// The ops core needs host Bun 1.4.4+: this test's own, handed over explicitly (only the ops core reads it), so that nothing is
+// The ops core needs host Bun 1.4.5+: this test's own, handed over explicitly (only the ops core reads it), so that nothing is
 // downloaded and every other script still sees a host without Bun.
 const passthrough = { ...Object.fromEntries(["HOME", "USER", "DOCKER_HOST", "XDG_RUNTIME_DIR"]
   .filter(key => process.env[key]).map(key => [key, process.env[key]!])), MIXIN_OPS_BUN: process.execPath };

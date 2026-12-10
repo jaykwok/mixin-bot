@@ -229,7 +229,7 @@ export class PlatformClient {
       try {
         options.onSent?.();
         const response = await fetch(`${this.endpoints.api}${path}`, {
-          method, headers, body, signal: this.#signal(options.signal, options.timeoutMs ?? this.#timeoutMs),
+          method, headers, body, redirect: "error", signal: this.#signal(options.signal, options.timeoutMs ?? this.#timeoutMs),
         });
         const text = await response.text();
         let json: Record<string, unknown> | null = null;

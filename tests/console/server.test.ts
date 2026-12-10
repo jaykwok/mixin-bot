@@ -241,3 +241,22 @@ test("只监听 127.0.0.1；端口被占用时报错而不换端口", async () =
       .toThrow(`端口 ${first.port} 已被占用`);
   } finally { await first.stop(true); }
 });
+
+test("静态资源压缩协商遵守 gzip;q=0 并始终附带 Vary: Accept-Encoding", async () => {
+  const raw = new TextEncoder().encode("console.log('mixin-bot');") as Uint8Array<ArrayBuffer>;
+  const gzipBundle: Bundle = {
+    index: bundle.index,
+    assets: new Map([["/assets/app.gz.js", { path: "/assets/app.gz.js", type: "text/javascript; charset=utf-8", body: raw, gzip: Bun.gzipSync(raw) }]]),
+  };
+  const handle = createHandler({ port: PORT, guard: guardConfig(PORT), bundle: gzipBundle, auth: new Auth(), instanceId: "gz", overview: async () => ({} as Overview) });
+  const accepted = await handle(request("/assets/app.gz.js", { headers: { "accept-encoding": "br, gzip;q=0.8" } }));
+  expect(accepted.headers.get("content-encoding")).toBe("gzip");
+  expect(accepted.headers.get("vary")).toBe("Accept-Encoding");
+  const rejected = await handle(request("/assets/app.gz.js", { headers: { "accept-encoding": "gzip;q=0" } }));
+  expect(rejected.headers.get("content-encoding")).toBeNull();
+  expect(rejected.headers.get("vary")).toBe("Accept-Encoding");
+  expect(await rejected.text()).toBe("console.log('mixin-bot');");
+  const plain = await handle(request("/assets/app.gz.js"));
+  expect(plain.headers.get("content-encoding")).toBeNull();
+  expect(plain.headers.get("vary")).toBe("Accept-Encoding");
+});

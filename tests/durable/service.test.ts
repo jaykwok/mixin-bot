@@ -21,7 +21,7 @@ import { RequestDoor } from "../../src/durable/door.ts";
 import { memberConversation, MemberDirectory } from "../../src/durable/identity.ts";
 import { ControlsDoc, InboxDoc, type InboxItem, receivedBefore, type StoredControl } from "../../src/durable/inbox.ts";
 import { queueSpaceClear } from "../../src/durable/offline.ts";
-import { pendingDeliveries, recordsOf, ReceiptsDoc } from "../../src/durable/records.ts";
+import { memberRecords, pendingDeliveries, recordsOf, ReceiptsDoc } from "../../src/durable/records.ts";
 import { openGroupStorage } from "../../src/durable/sqlite.ts";
 import type { ModelSelection } from "../../src/durable/models.ts";
 import { DurableService, type DurableServiceOptions } from "../../src/durable/service.ts";
@@ -668,6 +668,25 @@ describe("durable service: controls", () => {
       expect(await service.control(out.message(GROUP, ALICE, "/status"))).toContain("状态：空闲");
     } finally { await service.close(); }
   });
+
+  test("slowNoticeMs stays quiet for fast answers and sends one progress notice for slow runs", async () => {
+    const { faux, models, model } = fauxModels();
+    const where = place();
+    const out = recordingOutbound();
+    const held = gate("慢回答");
+    faux.setResponses([() => fauxAssistantMessage("快回答") as AssistantMessage, held.step]);
+    const { service } = open(where, models, model, out.outbound, { slowNoticeMs: 120 });
+    try {
+      await service.admit(out.message(GROUP, ALICE, "快问题"));
+      await until(() => replies(out.sent).length === 1, "fast reply");
+      expect(out.sent.filter(item => item.kind === "notice")).toHaveLength(0);
+      await service.admit(out.message(GROUP, ALICE, "慢问题"));
+      await until(() => out.sent.some(item => item.kind === "notice" && item.text.includes("/status") && item.text.includes("/stop")), "slow notice");
+      held.open();
+      await until(() => replies(out.sent).length === 2, "slow reply");
+      expect(out.sent.filter(item => item.kind === "notice")).toHaveLength(1);
+    } finally { await service.close(); }
+  });
 });
 
 describe("durable service: watchdog", () => {
@@ -1019,6 +1038,39 @@ describe("durable service: restart", () => {
     try {
       expect((await database.snapshot(ControlsDoc, context))?.pending).toEqual([]);
     } finally { await database.close(context); }
+  });
+
+  test("queueSpaceClear withdraws pending deliveries in the same transaction so restart does not send stale replies", async () => {
+    const where = place();
+    const { faux, models, model } = fauxModels();
+    faux.setResponses([fauxAssistantMessage("第一轮回答")]);
+    const out = recordingOutbound();
+    let opened = open(where, models, model, out.outbound);
+    await opened.service.admit(out.message(GROUP, ALICE, "第一轮"));
+    await until(() => replies(out.sent).length === 1, "initial reply");
+    await opened.service.close();
+    const now = Date.now();
+    await inject(where, async (tx) => {
+      const records = await recordsOf(tx, ALICE);
+      records.requests["msg:stale"] = {
+        requestId: "msg:stale", reply: out.message(GROUP, ALICE, "旧问题").reply, createdAt: now - 1_000,
+        closedAt: now - 500, notes: [], deliverables: [], files: [], events: {},
+        delivery: { kind: "reply", createdAt: now - 500, parts: [{ id: "p1", kind: "markdown", body: "不应补发的旧回复", state: "pending", attempts: 0 }] },
+      };
+    });
+    const path = databaseOf(where.root, GROUP);
+    expect(await queueSpaceClear(path, now)).toEqual({ scope: scopeOf(GROUP), queued: [ALICE], waiting: [] });
+    const database = createSession(await openGroupStorage(path));
+    try {
+      const abandoned = (await memberRecords(database, ALICE, context)).requests["msg:stale"]?.delivery?.abandoned;
+      expect(abandoned).toEqual({ at: now, reason: "withdrawn" });
+    } finally { await database.close(context); }
+    opened = open(where, models, model, out.outbound);
+    try {
+      await opened.service.start();
+      await Bun.sleep(100);
+      expect(replyTexts(out.sent)).toEqual(["第一轮回答"]);
+    } finally { await opened.service.close(); }
   });
 });
 

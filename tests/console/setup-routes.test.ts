@@ -45,7 +45,7 @@ test("依赖安装：只在尚未部署且缺依赖时、以检出属主运行�
     await expect(install()).rejects.toThrow("正在安装");
     expect(await routes["GET /api/setup"]!.run(context())).toMatchObject({ undeployed: true, dependencies: { job: { state: "running" } } });
 
-    finish({ code: 1, stdout: "", stderr: "bun install v1.4.4\nerror: GET https://registry.example/x failed token=fixture-do-not-display\n", timedOut: false });
+    finish({ code: 1, stdout: "", stderr: "bun install v1.4.5\nerror: GET https://registry.example/x failed token=fixture-do-not-display\n", timedOut: false });
     const failed = await settled();
     expect(failed.job).toMatchObject({ state: "failed" });
     expect(failed.job!.message).toContain("依赖安装失败"); expect(failed.job!.message).not.toContain("fixture-do-not-display");
@@ -119,7 +119,7 @@ test("环境检查：托管、Bun、依赖、属主能否运行 Bun，加上部�
       service: async () => { if (state.service instanceof Error) throw state.service; return state.service; } };
     const setup = new HostSetup(f.root, { write: () => {} }, async (command, args, options) => {
       calls.push({ command, args, env: options?.env });
-      if (args.includes("--version")) return { code: 0, stdout: "1.4.4\n", stderr: "", timedOut: false };
+      if (args.includes("--version")) return { code: 0, stdout: "1.4.5\n", stderr: "", timedOut: false };
       return { code: 1, stdout: "ok\tDocker\trootful\nfail\t任务隔离\t需要 socket token=fixture-do-not-display\nnoise\n", stderr: "", timedOut: false };
     }, host);
     const routes = setup.routes(), check = () => routes["POST /api/setup/check"]!.run(context()) as Promise<{ ok: boolean; items: { state: string; name: string; detail: string }[]; leftover: unknown }>;

@@ -133,7 +133,10 @@ export async function downloadPublicBytes(source: string, maxBytes: number, sign
     if (!("location" in result)) return result;
     if (!redirects) throw new Error("不允许下载重定向，请提供文件的最终公网 URL");
     if (followed >= redirects) throw new Error(`下载重定向超过 ${redirects} 次`);
-    try { url = new URL(result.location, url).href; }
+    let next: URL;
+    try { next = new URL(result.location, url); }
     catch { throw new Error("下载重定向的地址无效"); }
+    if (url.startsWith("https:") && next.protocol === "http:") throw new Error("不允许从 HTTPS 重定向降级到 HTTP");
+    url = next.href;
   }
 }

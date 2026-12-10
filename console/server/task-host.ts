@@ -8,7 +8,7 @@ import { loadPendingTransaction } from "../../ops/core/pending-transaction.ts";
 import { PROJECT_DIR, SOURCE_DIR } from "../../ops/core/platform.ts";
 import { runCommand, systemdRunArgv, unitName, windowsArguments, WINDOWS_REGISTER, WINDOWS_TASK_PATH } from "../../ops/core/hosting.ts";
 import type { Mechanism, Runner } from "../../ops/core/hosting.ts";
-import { pruneRuntimes } from "../../ops/core/source-runtime.ts";
+import { codeDigest, pruneRuntimes } from "../../ops/core/source-runtime.ts";
 import { consoleDir, writeAtomic } from "../../ops/core/console-state.ts";
 import type { ExecutorIdentity, HostedState, TaskObservers, TaskRequest } from "../../ops/core/tasks.ts";
 import { TaskStore } from "../../ops/core/tasks.ts";
@@ -142,7 +142,27 @@ const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 const bundleDigest = (executor: Uint8Array, supervisor: Uint8Array) =>
   digest(Buffer.from(`${digest(executor)}\n${digest(supervisor)}\n`));
 
+function executorSourceKey(project: string): string | null {
+  try {
+    return digest(Buffer.from(`${codeDigest(project)}\n${PROJECT_DIR}\n${resolve(project)}\n`));
+  } catch {
+    return null;
+  }
+}
+
 export async function buildExecutor(consoleDir: string, project = SOURCE_DIR): Promise<ExecutorBundle> {
+  const sourceKey = executorSourceKey(project);
+  const cachePath = join(consoleDir, "runtime", "executor-cache.json");
+  if (sourceKey && existsSync(cachePath)) {
+    try {
+      const cached = JSON.parse(readFileSync(cachePath, "utf8")) as { key?: string; digest?: string };
+      if (cached.key === sourceKey && typeof cached.digest === "string" && /^[a-f0-9]{64}$/.test(cached.digest)) {
+        const bundle = { path: join(consoleDir, "runtime", cached.digest, "executor.js"), digest: cached.digest };
+        verifyExecutor(bundle);
+        return bundle;
+      }
+    } catch { /* Rebuild when cache is absent, stale, or fails integrity verification. */ }
+  }
   const [execResult, supResult] = await Promise.all([
     Bun.build({
       entrypoints: [join(project, "console/server/executor.ts")], target: "bun", format: "esm",
@@ -167,6 +187,9 @@ export async function buildExecutor(consoleDir: string, project = SOURCE_DIR): P
   if (!existsSync(supPath)) writeAtomic(supPath, new TextDecoder().decode(supBytes));
   const bundle = { path, digest: sha };
   verifyExecutor(bundle);
+  if (sourceKey) {
+    try { writeAtomic(cachePath, JSON.stringify({ key: sourceKey, digest: sha })); } catch { /* Best-effort cache write. */ }
+  }
   return bundle;
 }
 

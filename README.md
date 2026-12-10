@@ -65,14 +65,14 @@ flowchart TD
 
 | 部署方式 | 需要准备 |
 | --- | --- |
-| Windows 原生 | Bun 1.4.4+、Git for Windows（含 GNU Bash）、原生 `uv.exe`；在管理员 PowerShell 中启动控制台 |
-| Linux / Docker | glibc Linux、Git、Bun 1.4.4+、Docker Engine、Bash、curl、coreutils、util-linux（`flock`、`setpriv`）；rootful Docker 由 root 启动控制台（docker 组普通用户会被拒绝），rootless Docker 由其所属用户启动 |
+| Windows 原生 | Bun 1.4.5+、Git for Windows（含 GNU Bash）、原生 `uv.exe`；在管理员 PowerShell 中启动控制台 |
+| Linux / Docker | glibc Linux、Git、Bun 1.4.5+、Docker Engine、Bash、curl、coreutils、util-linux（`flock`、`setpriv`）；rootful Docker 由 root 启动控制台（docker 组普通用户会被拒绝），rootless Docker 由其所属用户启动 |
 
 部署和日常管理都在网页控制台里完成，控制台用宿主机的 Bun 运行。Docker 镜像已包含应用运行环境和文档解析依赖。rootful Docker 下控制台以 root 运行，Bun 要装在 root 和项目目录属主都能执行的位置（例如 `/usr/local/bin`）。Linux 需要可访问 `/proc`，不支持 Alpine/musl。Linux 还需要一个本机 rootless Docker daemon，用来隔离执行 bash 和文档处理：rootless 部署复用自己的 daemon，rootful 部署需要一个属于 UID 1001 的 rootless daemon（socket 默认在 `/run/user/1001/docker.sock`）；部署只检查、不代为安装，见[任务隔离部署](docs/deployment.md#任务隔离部署)。安装链接见[选择部署方式](docs/deployment.md#选择部署方式)。
 
 同时准备：
 
-- **模型账号**：API Key 和要使用的模型；自定义接口还需接口地址和协议。
+- **模型账号**：内置服务商的 API Key 或支持的官方 OAuth 账号登录（凭据保存在 `data/runtime/pi/auth.json`），以及要使用的模型；自定义接口还需接口地址、协议和 API Key（保存在 `data/config/models.json`）。
 - **应用机器人**：在量子密信开发者后台创建企业自建应用、启用机器人能力，记下 AppID 和 AppSecret，并授予收发消息、临时文件和通讯录读取权限（最小权限见[应用机器人](docs/deployment.md#应用机器人)）。通讯录可见范围要覆盖所有会使用机器人的成员。
 - **出站网络**：服务器能以 HTTPS（443 端口）访问 `imtwo.zdxlz.com` 和 `imfl.zdxlz.com`。
 
@@ -109,7 +109,7 @@ Windows 自动打开浏览器；Linux 打印 SSH 转发命令和一次性登录�
 
 1. **检查本机环境**：缺少依赖时点「安装依赖」，再点「开始检查」，按说明处理未通过的项。
 2. **应用机器人凭据**：填写 AppID 和 AppSecret，在线校验能取得访问令牌。
-3. **模型**：选择服务商和模型，填写凭据并校验（核对配置和凭据引用，不发起模型推理；能否回答在第 4 步验证）。
+3. **模型**：选择服务商和模型，完成凭据设置并校验。内置服务商支持 API Key 或官方 OAuth 账号登录，保存、登录或移除后立即写入 `data/runtime/pi/auth.json`（独立于草稿）；自定义服务商的接口与 API Key 随草稿在部署时写入 `data/config/models.json`。校验核对配置和凭据引用，不发起模型推理；能否回答在第 4 步验证。
 4. **通讯录同步范围**：整个通讯录，或逐层勾选部门，点「保存选择范围」。范围单独保存在本机，无需等待模型配置或完成部署。
 5. **端口与共享资料**：机器人端口默认 `10000`；共享资料默认放在项目目录下的 `workspace/`，也可以选已有的外置目录（服务只读）。
 6. **预览并部署**：核对预览中的步骤后确认。部署在后台运行，关掉网页不会取消；完成后总览显示机器人运行状态。
@@ -206,11 +206,11 @@ Windows 自动打开浏览器；Linux 打印 SSH 转发命令和一次性登录�
 | --- | --- |
 | 检查故障、查看日志 | 体检 / 日志 |
 | 查看用量、导出离线 HTML 报表或 CSV | 统计 |
-| 查看会话，清空或压缩上下文（清空相当于成员发送 `/clear`，不影响使用统计） | 会话（清空全部会话也在会话页的空间列表上方） |
+| 查看会话，清空或压缩上下文（清空相当于成员发送 `/clear`，不影响使用统计） | 会话（清空全部会话也在会话页的空间列表下方） |
 | 接管对话：停下机器人的回答，以机器人的名义回复成员 | 会话 |
 | 清理临时文件，测试和清理外链 | 临时文件 / 外链 |
 | 启停、升级、重新部署或修复，查看后台任务；卸载 | 维护 |
-| 查看 Stream 与通讯录同步、选择同步范围 | 通讯录 |
+| 查看通讯录同步状态、选择同步范围 | 通讯录（事件 Stream 状态在「总览」和「体检」页查看） |
 | 设置推送人与授权，查看推送记录、补推送、下载汇总包，登记群 | 推送 |
 | 修改模型、应用机器人凭据、外链和运行参数 | 各自同名页面 |
 | 资料索引、排除目录、文档处理环境与默认模板 | 资料与文档 |

@@ -22,11 +22,14 @@ import type { DocumentOptions } from "../../document-extract.ts";
 import type { DocumentTemplates } from "../../modules.ts";
 import { structuredResult } from "../../structured-result.ts";
 import { createOfficeProfile, recoverOfficeProfiles } from "../../office-profiles.ts";
+import { truncateUtf8Filename } from "../../send-tools.ts";
 import { markdownToBlocks, type Block } from "./markdown.ts";
 
 const pythonScript = fileURLToPath(new URL("./scripts/document_ops.py", import.meta.url));
 const flowchartScripts = fileURLToPath(new URL("./skills/document-work/scripts", import.meta.url));
 const slidesScript = fileURLToPath(new URL("./scripts/compose_slides.ts", import.meta.url));
+const ISOLATED_BUN = "/usr/local/bin/bun";
+const ISOLATED_SLIDES_SCRIPT = "/app/src/agent/modules/document-work/scripts/compose_slides.ts";
 const slots = new AsyncSemaphore(2);
 const MAX_BYTES = 128 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
@@ -66,7 +69,7 @@ interface Job {
   defaultTemplate(configured: string, format: "docx" | "pptx"): Promise<Source | undefined>;
   assets(paths: string[]): Promise<Record<string, string>>;
   python<T>(operation: string, request: object): Promise<{ result: T; report: string }>;
-  run(command: string, args: string[]): Promise<void>;
+  composeSlides(input: string): Promise<void>;
   officeProfile(): Promise<string>;
 }
 
@@ -80,7 +83,8 @@ async function withJob<T>(options: DocumentOptions & { artifactsDir?: string }, 
     if (options.artifactsDir) await mkdir(options.artifactsDir, { recursive: true, mode: 0o700 });
     const outputParent = options.artifactsDir ? await realpath(options.artifactsDir) : temp;
     const readableRoots = [workspace, temp, ...(outputParent !== temp ? [outputParent] : [])];
-    await recoverOfficeProfiles(temp, pending => log.warn(`Office 物理回收延后：${pending}`));
+    await recoverOfficeProfiles(temp, pending => log.warn(`Office 物理回收延后：${pending}`))
+      .catch(error => log.warn(`Office 清理恢复失败，保留记录：${String(error)}`));
     isolated = await backend?.create(temp);
     const output = directory = isolated?.path ?? await mkdtemp(join(outputParent, "document-work-"));
     const scratch = join(output, ".work");
@@ -88,11 +92,11 @@ async function withJob<T>(options: DocumentOptions & { artifactsDir?: string }, 
     const env = { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch,
       PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1", PYTHONDONTWRITEBYTECODE: "1", XDG_CACHE_HOME: join(scratch, ".cache") };
     let ready = false, totalBytes = 0;
-    const run = async (command: string, args: string[]) => {
+    const run = async (command: string, args: string[], readOnly = [dirname(pythonScript), flowchartScripts]) => {
       const execution = { command, args, cwd: scratch, env, signal: budget, timeoutMs: 240000 };
       const container = isolated;
       const result = container
-        ? await timedCommand(() => container.run(execution, [dirname(pythonScript), flowchartScripts, ...(command === process.execPath ? [fileURLToPath(new URL("../../../../node_modules", import.meta.url)), process.execPath] : [])]))
+        ? await timedCommand(() => container.run(execution, readOnly))
         : await runProcess(execution);
       if (result.exitCode !== 0) throw new Error("文档操作失败：" + result.output.slice(-2000));
     };
@@ -121,7 +125,8 @@ async function withJob<T>(options: DocumentOptions & { artifactsDir?: string }, 
       if (!TEMPLATE_EXTENSIONS[format].includes(extname(original).toLowerCase())) throw new Error("模板格式必须与 format 一致");
     };
     const job: Job = {
-      directory: output, scratch, signal: budget, run,
+      directory: output, scratch, signal: budget,
+      composeSlides: (input) => run(isolated ? ISOLATED_BUN : process.execPath, [isolated ? ISOLATED_SLIDES_SCRIPT : slidesScript, input], []),
       async snapshot(value, expected, pdf = false) {
         budget.throwIfAborted();
         const original = await locate(value);
@@ -209,13 +214,19 @@ async function withJob<T>(options: DocumentOptions & { artifactsDir?: string }, 
   }
 }
 
+const RESERVED_DEVICE_NAME = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])\./i;
+
 function outputPath(directory: string, filename: string | undefined, extension: string): string {
   const name = filename ?? "result" + extension;
-  if (name !== basename(name) || /[<>:"/\\|?*\x00-\x1f]/.test(name) || /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])\./i.test(name) ||
-      extname(name).toLowerCase() !== extension || name.length > 150) {
+  if (name !== basename(name) || /[<>:"/\\|?*\x00-\x1f]/.test(name) || RESERVED_DEVICE_NAME.test(name) ||
+      extname(name).toLowerCase() !== extension) {
     throw new Error("filename 只能是对应格式的文件名，不含目录或特殊路径字符");
   }
-  return join(directory, name);
+  const bounded = truncateUtf8Filename(name, 150);
+  if (!bounded || RESERVED_DEVICE_NAME.test(bounded) || extname(bounded).toLowerCase() !== extension) {
+    throw new Error("filename 只能是对应格式的文件名，不含目录或特殊路径字符");
+  }
+  return join(directory, bounded);
 }
 
 // 结果协议。顶层字段由下面的函数显式组装，schema 不允许多余字段；outline、build 是 Python 侧的结构，
@@ -344,18 +355,18 @@ function selectionRecord(items: Item[]) {
     ? { content: item.content.length > 2000 ? item.content.slice(0, 2000) + "…" : item.content } : item);
 }
 
-const MARKDOWN_HINT = "Markdown：#/## 标题（PPT 中起新页）、段落、**粗体**、列表、表格、图片 ![说明](路径 \"width=8cm\")、> 引用、代码块、--- 分页、<!-- notes: 讲稿 -->。PPT 自动图示：页内 2–6 个 ### 短段→多栏卡片（都以“层”结尾→分层架构图），“第一阶段：…”式列表→时间轴，“A → B → C”段落→流程图，纯数字标签列表→数字指标；打算做成某种图示时务必写 <!-- cards | timeline | flow | layers | pyramid | cycle | stats | plain --> 注释，自动识别只是没写注释时的兜底。标签开头的表情符号或 ### 内的一张图片作为图标。```mermaid 代码块（flowchart TB，A --> B{判断?}，B -- 是 --> C）生成带分支、汇合、回退的流程图。";
+const MARKDOWN_HINT = "Markdown 支持 #/## 标题（PPT 起新页）、基础行内格式、列表、表格、图片、引用、代码块、--- 分页、<!-- notes: 讲稿 -->、PPT 图示注释（<!-- cards | timeline | flow | layers | pyramid | cycle | stats | plain -->）及 ```mermaid 流程图；写法与自动图示规则见 references/build.md。";
 
 /**
- * 工具描述只写用途和调用时必须知道的约束；用法细节放在命名空间说明（codemode 脚本用 describeNamespace 读取）
+ * 工具描述只写用途和调用时必须知道的约束；用法细节放在命名空间说明（codemode 脚本用 api("document_work") 读取）
  * 和 document-work skill 里。
  */
 export const DOCUMENT_WORK_NAMESPACE: ToolNamespace = {
   name: "document_work",
   description: "Word/PPT 文档加工：检查结构、局部修改、选编组装、按模板生成、渲染预览、提取图片素材。",
   instructions: [
-    "先读 document-work skill（SKILL.md 和 references/），按任务选主路径：局改 document_inspect → document_patch；选编 document_inspect(outline) → document_compose；新写内容用 document_build 或 document_compose 的 content 项；成品用 document_render 看图。",
-    "六个工具按需加载：简单单文件操作先调用 tool_search（query 填 \"document\"）后直接调用；多步串联或批量并行处理在 codemode 脚本里用 await searchTools(\"document\") 查看声明并调用 await tools.document_*({...})。互不依赖的读取用 Promise.all 并发，工具自己限制同时处理的文档数；修改、组装与渲染有先后依赖，逐个 await，前一步失败就停下。看图用 read（脚本里用 image(await tools.read({ path })) 显示），发送用脚本外的 send_file。",
+    "先读 document-work skill（SKILL.md 和 references/），按任务选路径；成品用 document_render 看图。",
+    "在 codemode 中先 return await api(\"document_work\") 查看声明，再调用 await tools.document_*({...})；独立读取可 Promise.all 并发，修改/组装/渲染逐个 await，前一步失败就停下。看图用 read（脚本内 image(await tools.read({ path }))），登记与发送在脚本外调用。",
     "关键限制：document_patch 的 digest、part、paragraph 来自最近一次 document_inspect，before 在目标段落中须恰好出现一次；document_compose 第一项必须是文件，各来源格式相同、PPT 画布尺寸相同，输出 1–200 页；keepSlides、sequence 需要模板，sequence 中的页码须先列入 keepSlides；所有输出只写当前用户 tmp。",
     "结果：成功返回固定字段，脚本拿到的对象与模型看到的 JSON 相同；失败直接报错，脚本里的调用会抛出。warnings 列出被跳过或降级处理的内容；truncated 为 true 表示清单或图片不完整；visuallyReviewed 始终为 false，看过渲染图才能说版式已检查。document_build 和含 content 项的 PPT document_compose 返回 build：build.layouts 是实际排成图示的新页，build.attention 是需要重点看图的页；compose 的页码是输出文件的页码，复用的来源页不在其中。",
     MARKDOWN_HINT,
@@ -363,7 +374,7 @@ export const DOCUMENT_WORK_NAMESPACE: ToolNamespace = {
 };
 const SKILL_POINTER = "Markdown 写法、图示注释和参数细节见 document-work skill 的 references/build.md。";
 // 六个工具采用渐进式按需加载（deferred: true）：日常问答不注入模型工具列表，需要时模型通过 tool_search("document")
-// 加载后直接调用，或在 codemode 脚本中通过 searchTools("document") 与 tools.document_* 调用。
+// 加载后直接调用，或在 codemode 脚本中通过 api("document_work") 与 tools.document_* 调用。
 const DEFERRED_CALLERS = ["model", "tools"] as const;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -603,7 +614,7 @@ export function documentWorkTools(templates: DocumentTemplates = {}): MemberTool
           const input = join(job.scratch, "compose.json");
           const assembled = join(job.scratch, randomUUID() + ".pptx");
           await writeFile(input, JSON.stringify({ ...request, output: assembled }));
-          await job.run(process.execPath, [slidesScript, input]);
+          await job.composeSlides(input);
           const { result: finalized } = await job.python<Inspection>("finalize_slides", { source: assembled, output });
           processingWarnings = finalized.warnings;
         } else {

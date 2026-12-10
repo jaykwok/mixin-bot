@@ -118,18 +118,23 @@ export function statsRoutes({ bot, audit, views, root, now = Date.now }: StatsDe
         const query = parseStatsQuery(body, now());
         query.user = statsMember(view, body.member);
         try {
-          const all = await collectAll(root, query.window, query.user);
+          const [all, rawComparisons] = await Promise.all([
+            collectAll(root, query.window, query.user),
+            collectComparisons(root, query.window, query.user),
+          ]);
           const selected = query.group === null ? all : all.filter(group => group.group === query.group);
           const scope = query.group === null ? undefined : new Set([query.group]);
-          const periods = comparisons(await collectComparisons(root, query.window, query.user), scope);
+          const periods = comparisons(rawComparisons, scope);
           const summary = summarize(selected), activity = engagement(selected, query.window);
           const ranking = summary.ranking.slice(0, MAX_RANKING);
           const members = query.group === null ? null : selected[0]?.users ?? [];
-          const { of, names } = await identities(view, bot, [...new Set([...ranking.map(row => row.user), ...members?.map(row => row.user) ?? [],
-            ...query.user === undefined ? [] : [query.user]])], signal);
+          const [{ of, names }, titles] = await Promise.all([
+            identities(view, bot, [...new Set([...ranking.map(row => row.user), ...members?.map(row => row.user) ?? [],
+              ...query.user === undefined ? [] : [query.user]])], signal),
+            groupTitles(bot, signal),
+          ]);
           const total = emptyTokens();
           for (const group of selected) addTokens(total, group.tokens);
-          const titles = await groupTitles(bot, signal);
           return {
             window: { label: describeStatsWindow(query.window), since: query.window.since ?? null, until: query.window.until ?? null, period: query.period },
             group: query.group,

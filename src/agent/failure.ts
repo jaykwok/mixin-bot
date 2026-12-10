@@ -66,6 +66,7 @@ const STATUS_PATTERNS: readonly RegExp[] = [
   /^\s*(?:[^\n()]{0,40}\()?(\d{3})\)?\s*:/,
   /\b(?:HTTP|status(?:\s*code)?)\s*[:=]?\s*(\d{3})\b/i,
   /\b(\d{3})\s+(?:status code|error\b)/i,
+  /^\s*(?:[^\n:：()]{0,40}[:：]\s*)?([45]\d{2})\s+(?=[A-Za-z{["'])/,
 ];
 
 /** 从报错原文里认出 HTTP 状态码；认不出返回 undefined。 @internal */
@@ -94,13 +95,13 @@ interface FailureRule {
 const FAILURE_RULES: readonly FailureRule[] = [
   {
     // settings.json 是 Pi 存选型的地方，读坏了和 models.json 坏了一样属于配置问题。
-    pattern: /models\.json|settings\.json|configure|未配置可用凭证/i,
+    pattern: /models\.json|settings\.json|\bconfigure\b|未配置可用凭证/i,
     hint: "机器人的模型配置有问题，暂时无法回答，请联系管理员。",
   },
   {
     // 按时间窗口滚动的套餐上限（如「已达到 5 小时的使用上限」），要等到重置时刻才恢复。
     pattern:
-      /(?:使用|用量|使用量)上限|已达到?[^。\n]{0,12}上限|usage limit|limit reached|(?:限额|额度|配额)[^。\n]{0,12}重置|will reset/i,
+      /(?:使用|用量|使用量)上限|已达到?[^。\n]{0,12}上限|usage limit|limit reached|\ballowance\b|(?:限额|额度|配额)[^。\n]{0,12}重置|will reset/i,
     hint: "模型服务的用量已达套餐上限，额度重置前无法继续回答，请联系管理员。",
   },
   {
@@ -151,10 +152,10 @@ const FALLBACK_HINT = "原因还不清楚，请把这条消息和下面的错误
 // 而群里真正会被读的只有结论那一行，所以单独拎出来。
 // 时刻往往紧贴着 JSON 的引号和括号，字符类必须把它们排除掉，否则会把 `"}}` 一起念出来。
 const RESET_PATTERNS: readonly { pattern: RegExp; relative?: boolean }[] = [
-  { pattern: /(?:限额|额度|配额|用量)[^。\n"'{}]{0,8}将?在\s*([^。\n"'{}]{4,40}?)\s*(?:才|后)?重置/ },
-  { pattern: /\breset(?:s|ting)?\s+(?:at|on)\s+([^\n"'{},]{4,40})/i },
+  { pattern: /(?:限额|额度|配额|用量)[^。\n"'{})\]]{0,8}将?在\s*([^。\n"'{})\]]{4,40}?)\s*(?:才|后)?重置/ },
+  { pattern: /\breset(?:s|ting)?\s+(?:at|on)\s+((?:(?!\.(?:\s|$))[^\n"'{},)\]]){4,40})/i },
   // 「resets in 2 hours」给的是时长而非时刻，补个「后」才通顺。
-  { pattern: /\breset(?:s|ting)?\s+in\s+([^\n"'{},]{2,20})/i, relative: true },
+  { pattern: /\breset(?:s|ting)?\s+in\s+((?:(?!\.(?:\s|$))[^\n"'{},)\]]){2,20})/i, relative: true },
 ];
 
 /** 报错原文里写明的额度重置时刻；没写返回 undefined。 @internal */
@@ -180,9 +181,14 @@ function errorText(error: unknown): string {
   return String(error);
 }
 
+const TUI_LOGIN_GUIDANCE = /\b(?:please\s+)?(?:run|use)\s+[`'"]?\/login[`'"]?(?:\s+to\s+[^.!?"'}\n]+)?[.!?]?/gi;
+
 /** 脱敏、压成一行并截断后的报错原文；没有可展示内容时返回空串。 */
 function formatDetail(raw: string): string {
-  const flat = redactSecrets(raw).replace(/\s+/gu, " ").trim();
+  const flat = redactSecrets(raw)
+    .replace(/\s+/gu, " ")
+    .replace(TUI_LOGIN_GUIDANCE, "请联系管理员在控制台更新凭证。")
+    .trim();
   if (!flat) return "";
   return flat.length > MAX_DETAIL_CHARS
     ? `${flat.slice(0, MAX_DETAIL_CHARS)}…（已截断）`
@@ -192,9 +198,10 @@ function formatDetail(raw: string): string {
 /** 群里那条失败回执的正文：一句能照着动手的结论 + 报错原文。 */
 export function describeRequestFailure(error: unknown): string {
   const raw = errorText(error);
-  const hint = error instanceof RequestStopped ? STOP_HINTS[error.kind]
+  const stopped = error instanceof RequestStopped;
+  const hint = stopped ? STOP_HINTS[error.kind]
     : error instanceof ModelRequestError && error.reason === "context_overflow" ? CONTEXT_OVERFLOW_HINT : classifyFailure(raw, extractHttpStatus(raw));
-  const reset = extractResetMoment(raw);
+  const reset = stopped ? undefined : extractResetMoment(raw);
   const detail = formatDetail(raw);
   const lines = ["⚠️ 抱歉，这次没有处理成功。", hint];
   if (reset) lines.push(`额度将在 ${reset} 重置。`);

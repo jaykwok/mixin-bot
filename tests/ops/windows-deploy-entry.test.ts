@@ -24,7 +24,7 @@ function Start-ScheduledTask { throw 'deploy entry started the bot' }
 function Get-OpsCommandHint([string]$Command) { "ops $Command" }
 function Test-Administrator { $env:FIXTURE_MODE -cne 'not-admin' }
 function Find-DeployTools {
-    [pscustomobject]@{ Git = 'fixture-git'; Bash = 'C:\\fixture\\Git\\bin\\bash.exe'; Bun = 'fixture-bun'; BunVersion = '1.4.4'; Uv = 'C:\\fixture\\uv\\uv.exe' }
+    [pscustomobject]@{ Git = 'fixture-git'; Bash = 'C:\\fixture\\Git\\bin\\bash.exe'; Bun = 'fixture-bun'; BunVersion = '1.4.5'; Uv = 'C:\\fixture\\uv\\uv.exe' }
 }
 function Assert-ConsoleLifecycle([string]$Operation, [string]$ProjectRoot) { Add-FixtureEvent ('lifecycle ' + $Operation) }
 function Get-SavedWorkspaceRoot([string]$ProjectRoot) { $env:FIXTURE_WORKSPACE }

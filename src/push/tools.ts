@@ -28,7 +28,7 @@ const CALLERS = ["model"] as const;
 
 const person = obj({
   name: str({ description: "姓名，与通讯录一致" }),
-  phone: str({ description: "手机号" }),
+  phone: str({ description: "手机号，或 directory_lookup 返回的编号（ref_ 开头）" }),
 }, { open: true });
 
 const department = obj({
@@ -38,12 +38,12 @@ const department = obj({
 
 const recipient = obj({
   name: str({ description: "姓名，与通讯录一致" }),
-  phone: str({ description: "手机号" }),
+  phone: str({ description: "手机号，或 directory_lookup 返回的编号（ref_ 开头）" }),
   values: opt(arr(str(), { description: "写了 fields 时必填：这个人各栏的内容，个数和顺序与 fields 一致" })),
 }, { open: true });
 
 const prepareParams = obj({
-  recipients: opt(arr(recipient, { description: `按人推送：每人姓名和手机号都要有（不知道手机号先用 directory_lookup 查），最多 ${PUSH_LIMITS.people} 人` })),
+  recipients: opt(arr(recipient, { description: `按人推送：每人姓名和手机号（或 directory_lookup 返回的编号）都要有（不知道先用 directory_lookup 查），最多 ${PUSH_LIMITS.people} 人` })),
   departments: opt(arr(department, { description: `按部门推送，最多 ${PUSH_LIMITS.departments} 个部门；需要管理员授权` })),
   everyone: opt(bool({ description: "推送给全员（机器人同步的通讯录范围内的所有人）；需要管理员授权" })),
   groups: opt(arr(obj({ name: str({ description: "登记的群名" }) }, { open: true }),
@@ -103,7 +103,7 @@ const lookupParams = obj({
 const lookupOutput = obj({
   text: str(),
   department: opt(obj({ path: str(), children: bool(), subdepartments: arr(str()) })),
-  matches: arr(obj({ name: str(), phone: str(), departments: arr(str()) })),
+  matches: arr(obj({ name: str(), phoneTail: str(), ref: str(), departments: arr(str()) })),
   truncated: bool(),
 });
 
@@ -117,14 +117,14 @@ const replyParams = obj({
 
 const forwardParams = obj({
   push: str({ description: "推送编号，见请求末尾“[推送]”一段" }),
-  to: obj({ name: str({ description: "转给谁：姓名，与通讯录一致" }), phone: str({ description: "对方的手机号（不知道先用 directory_lookup 查）" }) }, { open: true }),
+  to: obj({ name: str({ description: "转给谁：姓名，与通讯录一致" }), phone: str({ description: "对方的手机号，或 directory_lookup 返回的编号（不知道先用 directory_lookup 查）" }) }, { open: true }),
 }, { open: true });
 
 const PROMPT = `你可以替当前成员发起推送：把一条通知以卡片发给通讯录里的人，接收人确认收到、选择或回复，机器人收集后在截止时（或全部答复后）把汇总发给推送人和抄送人。
 
 - 成员要推送时，先弄清：推送对象、主题、正文、要求（只需确认 ack、选项 options、需要回复 reply）、截止时间（可选，默认 3 天）、抄送人（可选，默认没有）。不清楚的先问，不要猜。
 - 推送对象可以是个人（每人姓名和手机号）、部门（名称或路径，默认包括下级部门）、全员、登记过的群（按群名），也可以组合。部门、全员和群要管理员授权，没有授权时 push_prepare 会拒绝。部门和全员的名单不含成员自己，在成员点「确认推送」时按当时的通讯录展开。
-- 成员只说了姓名或部门、没给手机号时，先用 directory_lookup 查通讯录（成员说了几个人，就在一次调用里把名字都写上）：按姓名只查到一个人，就用查到的姓名和手机号；查到几个人，或成员只说了部门（如 某某分公司）而要推送给其中某些人，把查到的人（姓名和部门）列给成员，由成员指定推送给谁，不要替成员挑。查不到就告诉成员没有查到。成员不推送、只想查某人的手机号或部门，也用 directory_lookup。
+- 成员只说了姓名或部门、没给手机号时，先用 directory_lookup 查通讯录（成员说了几个人，就在一次调用里把名字都写上）：按姓名只查到一个人，就用查到的姓名和编号（ref_ 开头，填入 phone 字段）；查到几个人，或成员只说了部门（如 某某分公司）而要推送给其中某些人，把查到的人（姓名、手机尾号和部门）列给成员，由成员指定推送给谁，不要替成员挑。查不到就告诉成员没有查到。成员不推送、只想查某人的部门或核对通讯录里有没有这个人，也用 directory_lookup（只返回手机尾号，不返回完整手机号）。
 - 群推送在群里发一张卡片，群里谁确认、谁回复都算这个群的；群里只收文字回复，不能用选项（options）。需要按人收集附件或选项时，请推送给个人或部门。群要先由管理员在群里发“@机器人 /登记群 群名”登记，没有登记的群不能推送。
 - 成员要随推送带文件（通知的附件、要填的表）：把文件路径写进 attachments，可以是成员发来的文件、共享资料里的文件，或你这次生成的文件。接收人先收到这些文件，再收到卡片。文件在准备时就定下来，之后再改文件要重新准备。
 - 每个接收人要看到不同的内容时（各自的指标、分工、座位、结果）：正文写大家都一样的部分，fields 写栏目名，recipients 里每个人的 values 按栏目顺序写这个人的内容；每个人的卡片在正文后面只显示自己的那几项。只能按人推送。每一项都必须出自成员给的材料（成员的话、发来的表），原样抄写，不换算、不补全、不推测；哪个人缺一项、对不上，先问成员。准备后预览卡片和随后的核对表会列出每个人的内容，提醒成员逐人核对后再确认。
@@ -143,7 +143,7 @@ const REPLY_PROMPT = `成员收到、还没有结束的推送列在每次请求�
 - 几条推送都在等回复、分不清回的是哪条：问成员一句，不猜。成员答了之后，要记的是他前面那条消息：优先传“[推送]”里列出的那条消息的 msgUid（没有时再用 quote 照抄那条消息里的一小段原话）。成员说“刚才那条就是回复”或单独发完附件再说明时也这样记。
 - 成员说“改成……”“以这条为准”：action 用 replace。说“刚才那条不算”“撤回”：action 用 withdraw。改完、撤完同样只回一句。已经回复过的推送，成员明确要补充或修改时才动。
 - 只需确认收到或选择的推送，由成员在卡片上点，你不能代点。
-- 成员说这件事该由别人处理、要转给某人：用 directory_lookup 查到这个人（查到几个，把姓名、部门和手机号列给成员挑），再调用 push_forward。它只给成员发一张确认卡片，成员点「确认转派」后才发给对方，推送人会收到通知；不要说已经转了。只能转给机器人同步的通讯录里的人。
+- 成员说这件事该由别人处理、要转给某人：用 directory_lookup 按姓名或手机号查到这个人（查到几个，把姓名、部门和手机尾号列给成员挑），再用返回的编号（ref_ 开头，或成员提供的完整手机号）调用 push_forward。它只给成员发一张确认卡片，成员点「确认转派」后才发给对方，推送人会收到通知；不要说已经转了。只能转给机器人同步的通讯录里的人。
 - push_reply、push_forward 拒绝时，把原因告诉成员。`;
 
 const GROUP_REPLY_PROMPT = `本群收到、还没有结束的推送列在每次请求末尾的“[推送]”一段里（系统提供，成员看不到这一段）。要求回复的推送，群里任何人 @ 你发的文字都可以算本群的回复：你用 push_reply 记下，推送人到时收到汇总。
@@ -248,7 +248,7 @@ function pusherSpecs(push: PushTools): MemberToolSpec[] {
 function lookupSpec(push: PushTools): MemberToolSpec {
   const lookup: MemberToolSpec<typeof lookupParams> = {
     name: "directory_lookup",
-    description: "查机器人同步的通讯录：按姓名（可以只写其中几个字，可以一次查几个人）、手机号或部门找人，列出姓名、手机号和所在部门；几项一起写时要同时符合。",
+    description: "查机器人同步的通讯录：按姓名（可以只写其中几个字，可以一次查几个人）、手机号或部门找人，列出姓名、手机尾号、临时编号（可直接填入 push_prepare / push_forward 的 phone 字段）和所在部门；几项一起写时要同时符合。非推送人查询时必须提供姓名或手机号。",
     callers: CALLERS,
     parameters: lookupParams,
     structuredOutputSchema: lookupOutput,

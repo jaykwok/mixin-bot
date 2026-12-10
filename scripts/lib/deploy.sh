@@ -41,6 +41,7 @@ CONFIG_DIR="${DATA_DIR}/config"
 STATE_DIR="${DATA_DIR}/state"
 RUNTIME_DIR="${DATA_DIR}/runtime"
 RUNTIME_HOME_DIR="${RUNTIME_DIR}/home"
+RUNTIME_PI_DIR="${RUNTIME_DIR}/pi"
 LOG_DIR="${PROJECT_DIR}/logs"
 MODELS_FILE="${CONFIG_DIR}/models.json"
 SETTINGS_FILE="${RUNTIME_DIR}/pi/settings.json"
@@ -192,12 +193,12 @@ verify_container_storage() {
       -v "$(pwd)/data:/app/data" -v "$(pwd)/backup:/app/backup" \
       --entrypoint sh \
       "$IMAGE_ID" \
-      -c 'for directory in /app/data /app/data/config /app/data/state /app/data/runtime /app/data/runtime/home /app/logs; do
+      -c 'for directory in /app/data /app/data/config /app/data/state /app/data/runtime /app/data/runtime/home /app/data/runtime/pi /app/logs; do
               [ -d "$directory" ] && [ -w "$directory" ] || { echo "容器用户不可写: $directory" >&2; exit 1; }
           done
           [ -z "${WORKSPACE_ROOT:-}" ] || { [ -d "$WORKSPACE_ROOT" ] && [ -r "$WORKSPACE_ROOT" ] && [ -x "$WORKSPACE_ROOT" ]; } ||
               { echo "容器用户不可读: $WORKSPACE_ROOT" >&2; exit 1; }
-          for file in /app/data/config/models.json /app/data/runtime/pi/settings.json /app/data/config/app-bot.json; do
+          for file in /app/data/config/models.json /app/data/runtime/pi/settings.json /app/data/runtime/pi/auth.json /app/data/config/app-bot.json; do
               [ ! -e "$file" ] || { [ -r "$file" ] && [ -w "$file" ]; } || { echo "容器用户不可读写: $file" >&2; exit 1; }
           done'
 }
@@ -221,13 +222,35 @@ preview_current_data() {
     [ -s "$PREVIEW_DIR/data-plan.json" ] || { print_error "数据预检没有生成计划；${UNCHANGED}"; exit 1; }
 }
 
-# 配置向导在候选镜像中运行，有网络（核对凭据、列模型），只读挂载 data/ 作为基准，回答写进暂存目录，停止服务后由核心写入。
+# 逐级确认 data/runtime/pi 是普通目录（非符号链接），缺失时以 700 权限新建并交给服务身份。
+ensure_runtime_pi_dir() {
+    local dir
+    for dir in "$DATA_DIR" "$RUNTIME_DIR" "$RUNTIME_PI_DIR"; do
+        if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
+            print_error "凭据目录不能是链接或文件：$dir；${UNCHANGED}"; return 1
+        fi
+        if [ ! -e "$dir" ]; then
+            if [ "$dir" = "$RUNTIME_PI_DIR" ]; then (umask 077 && mkdir -- "$dir") || return 1
+            else mkdir -- "$dir" || return 1; fi
+            grant_service_access "$dir" || return 1
+        fi
+    done
+}
+
+# 配置向导在候选镜像中运行，有网络（核对凭据、列模型），只读挂载 data/ 作为基准（configure.ts 另将 data/runtime/pi
+# 读写挂载以直接保存内置服务商凭据到 auth.json），其余回答写进暂存目录，停止服务后由核心写入。
 # 取消时向导不写暂存文件。用法：run_configuration_wizard <说明> <ops/config 下的向导> <它暂存的文件>
 run_configuration_wizard() {
-    local label="$1" wizard="$2" staged="$PREVIEW_DIR/$3" status=0
+    local label="$1" wizard="$2" staged="$PREVIEW_DIR/$3" status=0 extra_mounts=()
     [ -t 0 ] && [ -t 1 ] || { print_error "${label}需要在终端里运行向导；${UNCHANGED}"; exit 1; }
-    print_status "${label}（回答先暂存，停止服务后写入）..."
-    docker run --rm -it --user "$SERVICE_USER" -w /app -e HOME=/tmp -v "$PROJECT_DIR/data:/app/data:ro" -v "$PREVIEW_DIR:/preview" \
+    if [ "$wizard" = "configure.ts" ]; then
+        ensure_runtime_pi_dir || exit 1
+        extra_mounts=(-v "$RUNTIME_PI_DIR:/app/data/runtime/pi:rw")
+        print_status "${label}（内置服务商凭据会立即写入 data/runtime/pi/auth.json，模型选择暂存并在停止服务后写入）..."
+    else
+        print_status "${label}（回答先暂存，停止服务后写入）..."
+    fi
+    docker run --rm -it --user "$SERVICE_USER" -w /app -e HOME=/tmp -v "$PROJECT_DIR/data:/app/data:ro" ${extra_mounts[@]+"${extra_mounts[@]}"} -v "$PREVIEW_DIR:/preview" \
         "$IMAGE_ID" bun run "ops/config/$wizard" --stage /preview || status=$?
     [ "$status" = 0 ] && [ -s "$staged" ] || { print_error "配置未完成（取消或失败，原因见上方）；${UNCHANGED}"; exit 1; }
 }
@@ -398,7 +421,8 @@ print_warning "转换数据前先预览；应用变更时保持停机，提交�
 # 容器挂载的目录都先由部署脚本创建：不存在的 bind mount 源会被 Docker 以 root 身份创建，服务身份随后无法在其中写入
 # （全新克隆没有 backup/）。snapshots/ 和 rm/ 也在这里建好：成功的部署会删掉空的 snapshots/，迁移容器要在其中写备份。
 # 只有本次新建的目录交给服务身份，已有目录和数据的属主不变。
-make_service_directories "$CONFIG_DIR" "$STATE_DIR" "$RUNTIME_HOME_DIR" "$LOG_DIR" "$PROJECT_DIR/backup/snapshots" "$PROJECT_DIR/backup/rm" ||
+make_service_directories "$CONFIG_DIR" "$STATE_DIR" "$RUNTIME_HOME_DIR" "$LOG_DIR" "$PROJECT_DIR/backup/snapshots" "$PROJECT_DIR/backup/rm" &&
+    ensure_runtime_pi_dir ||
     { print_error "无法创建数据目录"; exit 1; }
 # 本机管理端口不再询问：依次取显式 BOT_PORT（高级覆盖）、已保存端口、默认 10000。
 # 无效、发布不了（rootless Docker 的低端口，见 rootless_port_publishable）或被其他程序占用的端口在停机前停止并说明改法，

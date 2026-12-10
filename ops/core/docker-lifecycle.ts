@@ -41,7 +41,7 @@ const DEPLOY_FACT_KEYS = ["format", "container", "image", "data"] as const;
 const parseDeployFacts = (text: string) => parseRecord(text, DEPLOY_FACT_KEYS, { format: /^1$/, container: /^([a-f0-9]{64})?$/, image: /^(sha256:[a-f0-9]{64})?$/,
   data: /^(\/[^\x00-\x1f\x7f]*)?$/ }, "部署准备记录");
 // Bind mounts refuse a missing source, and a directory created here must not end up owned by root for a non-root service.
-const SERVICE_DIRECTORIES = ["data/config", "data/state", "data/runtime/home", "logs", "backup/snapshots", "backup/rm"];
+const SERVICE_DIRECTORIES = ["data/config", "data/state", "data/runtime/home", "data/runtime/pi", "logs", "backup/snapshots", "backup/rm"];
 
 async function dockerSession(context: DeploymentContext<DockerInput>): Promise<DeploymentSession> {
   const { project, native, output, lock, input, name, snapshot, operation: kind } = context, docker = await DockerPlatform.connect(project, native);

@@ -349,10 +349,10 @@ test.skipIf(!bash || !existsSync(bash))("ops.sh 体检：容器、健康检查�
     expect(noRuntime.code).toBe(1);
     const single = JSON.parse(noRuntime.stdout) as DoctorReport;
     expect(single).toMatchObject({ pass: 0, warn: 0, fail: 1, port: 18080 });
-    expect(single.checks).toEqual([{ name: "宿主机 Bun", status: "fail", detail: "没有可用的 Bun 1.4.4 或更高版本，未体检", fix: expect.stringContaining("https://bun.sh/docs/installation") }]);
+    expect(single.checks).toEqual([{ name: "宿主机 Bun", status: "fail", detail: "没有可用的 Bun 1.4.5 或更高版本，未体检", fix: expect.stringContaining("https://bun.sh/docs/installation") }]);
     const noRuntimePrinted = await run({ T_BUN: "", T_JSON: "0" });
     expect(noRuntimePrinted.code).toBe(1);
-    expect(noRuntimePrinted.stdout).toContain("[x] 宿主机 Bun：没有可用的 Bun 1.4.4 或更高版本，未体检");
+    expect(noRuntimePrinted.stdout).toContain("[x] 宿主机 Bun：没有可用的 Bun 1.4.5 或更高版本，未体检");
     // A core that cannot run (its file is gone) is the same one-row result, never an empty answer.
     const noCore = await run({ T_SOURCE: forward(join(f.root, "absent")) });
     expect(noCore.code).toBe(1);
@@ -387,7 +387,7 @@ test.skipIf(process.platform !== "linux")("ops_bun_present：只用宿主机已�
     // The pinned runtime a deployment saved: private directories, the recorded source and digest, a usable binary.
     const asset = await run("ops_bun_asset", {});
     expect(asset.code, asset.stderr).toBe(0);
-    const [name] = asset.stdout.split(" "), saved = join(f.root, ".console/bun", `1.4.4-${name}`);
+    const [name] = asset.stdout.split(" "), saved = join(f.root, ".console/bun", `1.4.5-${name}`);
     await mkdir(saved, { recursive: true });
     for (const directory of [join(f.root, ".console"), join(f.root, ".console/bun"), saved]) await chmod(directory, 0o700);
     await copyFile(process.execPath, join(saved, "bun"));

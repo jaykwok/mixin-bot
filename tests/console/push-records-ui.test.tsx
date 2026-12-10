@@ -66,9 +66,12 @@ test("推送记录：列表打开详情，按未答复筛选，补推送选中�
     root.querySelector<HTMLInputElement>('input[aria-label="选择 李四"]')!.click();
     await until(() => !!button(root, "只给选中的 1 人"));
     button(root, "只给选中的 1 人").click();
+    await until(() => !!button(root, "确认重发选中"));
+    expect(calls.some(call => call[0] === "/api/push/remind")).toBe(false);
+    button(root, "确认重发选中").click();
     await until(() => root.textContent!.includes("已重新发出 1 张卡片"));
     expect(calls.find(call => call[0] === "/api/push/remind")![1]).toEqual({ view: "view-aaaa2345", id: "aaaa2345", people: ["r2"] });
-    // CCs: keep 王五, add one by number.
+    // CCs: keep 王五, add one by number, reject duplicate phone.
     button(root, "修改").click();
     await until(() => !!root.querySelector('input[aria-label="抄送人手机号"]'));
     type(root.querySelector<HTMLInputElement>('input[aria-label="抄送人手机号"]')!, "139 0000 0004");
@@ -76,6 +79,10 @@ test("推送记录：列表打开详情，按未答复筛选，补推送选中�
     await until(() => !button(root, "加入").disabled);
     button(root, "加入").click();
     await until(() => root.textContent!.includes("赵六 · 13900000004"));
+    type(root.querySelector<HTMLInputElement>('input[aria-label="抄送人手机号"]')!, "13900000004");
+    await until(() => !button(root, "加入").disabled);
+    button(root, "加入").click();
+    await until(() => root.textContent!.includes("这个手机号已在抄送名单里"));
     button(root, "保存抄送").click();
     await until(() => root.textContent!.includes("抄送人已保存"));
     expect(calls.find(call => call[0] === "/api/push/cc")![1]).toEqual({ view: "view-aaaa2345", id: "aaaa2345", cc: [{ key: "cc1" }, { phone: "13900000004", name: "赵六" }] });
@@ -245,10 +252,12 @@ test("推送设置的授权：全员勾选，部门可选不能/任意/指定，
       { key: "p1", admin: false, pusher: true, dailyLimit: null, grants: { all: true, group: true, department: ["d9", "d2"] } },
       { phone: "13900000004", admin: false, pusher: true, dailyLimit: null, grants: { all: false, group: true, department: "any" } }] });
     await until(() => root.textContent!.includes("已保存"));
+    type(root.querySelector<HTMLInputElement>('input[aria-label="频次上限"]')!, "9999");
+    await until(() => button(root, "保存").disabled);
     const pusher = root.querySelector<HTMLInputElement>('input[aria-label="推送人"]')!;
     root.querySelector<HTMLInputElement>('input[aria-label="管理员"]')!.click();
     pusher.click();
-    await until(() => root.querySelector<HTMLSelectElement>('select[aria-label="部门授权"]')!.disabled);
+    await until(() => root.querySelector<HTMLSelectElement>('select[aria-label="部门授权"]')!.disabled && !button(root, "保存").disabled);
     expect(root.querySelector<HTMLInputElement>('input[aria-label="群授权"]')!.disabled).toBe(true);
     button(root, "保存").click();
     await until(() => saved.length === 2);

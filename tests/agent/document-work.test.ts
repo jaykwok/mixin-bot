@@ -25,10 +25,11 @@ const pythonRuntime = (() => {
   const candidates: { bin: string; env: Record<string, string | undefined> }[] = [
     { bin: venvPythonPath(join(projectRoot, "data/runtime/document-env")), env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" } },
   ];
-  const managedRoot = join(projectRoot, "data/runtime/tmp/document-toolchain/python");
-  if (existsSync(managedRoot) && existsSync(sitePackages)) {
-    for (const entry of new Bun.Glob(process.platform === "win32" ? "*/python.exe" : "*/bin/python3").scanSync({ cwd: managedRoot, absolute: true })) {
-      candidates.push({ bin: entry, env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8", PYTHONPATH: sitePackages } });
+  for (const managedRoot of [join(projectRoot, "data/runtime/python"), join(projectRoot, "data/runtime/tmp/document-toolchain/python")]) {
+    if (existsSync(managedRoot) && existsSync(sitePackages)) {
+      for (const entry of new Bun.Glob(process.platform === "win32" ? "*/python.exe" : "*/bin/python3").scanSync({ cwd: managedRoot, absolute: true })) {
+        candidates.push({ bin: entry, env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8", PYTHONPATH: sitePackages } });
+      }
     }
   }
   for (const candidate of candidates) {

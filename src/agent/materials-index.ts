@@ -150,10 +150,6 @@ export async function scanWorkspace(
         continue;
       }
       if (!child.isFile()) continue;
-      if (entries.length >= MATERIALS_INDEX_MAX_FILES) {
-        truncated = true;
-        return;
-      }
       pending.push((async () => {
         try {
           const info = await lstat(childPath);

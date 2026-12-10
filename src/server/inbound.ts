@@ -167,7 +167,7 @@ export class InboundRouter {
     const attachment = media && message.groupId === undefined ? attachmentEvent(type, message.content) : undefined;
     if (attachment === undefined) {
       this.#notice(reply, !media ? "这种消息我还处理不了，请发文字。"
-        : message.groupId !== undefined ? "群里收不了图片、文件和视频，请在单聊里发给我。" : "附件没有收全，请再发一次。");
+        : message.groupId !== undefined ? "群里收不了图片、文件和视频，请在单聊里发给我。" : "附件没有收全，请再发一次。", true, true);
       return;
     }
     const ask = this.#options.push?.attachmentAsk(identity.phone);
@@ -194,13 +194,13 @@ export class InboundRouter {
       return;
     }
     if (Buffer.byteLength(trimmed, "utf8") > MAX_CONTENT_LENGTH) {
-      this.#notice(reply, `消息太长了（最多 ${MAX_CONTENT_LENGTH} 字节），请缩短后再发。`);
+      this.#notice(reply, `消息太长了（最多约 ${Math.floor(MAX_CONTENT_LENGTH / 3)} 个汉字，${MAX_CONTENT_LENGTH} 字节），请缩短后再发，或在单聊里整理成文件发给我。`, true, true);
       return;
     }
     const command = isSlashCommandMessage(trimmed) ? canonicalCommand(trimmed) : undefined;
     const late = lateMinutes(reply);
     if (command !== undefined && late !== undefined && STATEFUL.has(command)) {
-      this.#notice(reply, `这条指令是 ${late} 分钟前发的，没有执行；还需要的话请再发一次。`);
+      this.#notice(reply, `这条指令是 ${late} 分钟前发的，没有执行；还需要的话请再发一次。`, true, true);
       return;
     }
     const push = this.#options.push;
@@ -214,10 +214,10 @@ export class InboundRouter {
       else this.#inflight.add(msgUid);
       // control() reserves the member's command order before its first await.
       this.#track(this.#options.service.control(message).then(() => {}, error => {
-        // Shutdown closes the group under a waiting command; it stays in the stream and runs again at the next start.
+        // Shutdown closes the group under a waiting command; the Stream does not ACK or replay frames individually.
         if (this.#options.signal.aborted) return;
         this.#report(error);
-        this.#notice(reply, "⚠️ 指令没有执行成功，请过一会儿再发。", false);
+        this.#notice(reply, "⚠️ 指令没有执行成功，请过一会儿再发。", false, true);
       }).finally(() => this.#inflight.delete(msgUid)));
       return;
     }
@@ -232,13 +232,13 @@ export class InboundRouter {
       // Sends are closed by then; the sender gets no notice, so leave a trace without the content.
       if (this.#options.signal.aborted) { log.warn(`服务关闭中，一条消息未能加入队列（${reply.kind === "group" ? "群" : "单聊"}）`); return; }
       this.#report(error);
-      this.#notice(reply, "⚠️ 这条消息没有收下，请过一会儿再发。", false);
+      this.#notice(reply, "⚠️ 这条消息没有收下，请过一会儿再发。", false, true);
     }).finally(() => this.#inflight.delete(msgUid)));
   }
 
-  #notice(reply: ReplyContext, text: string, remember = true): void {
+  #notice(reply: ReplyContext, text: string, remember = true, mention = false): void {
     if (remember) this.#remember(reply.msgUid);
-    this.#track(sendNotice(this.#options.outbound, reply, text, { signal: this.#options.signal }).then(sent => {
+    this.#track(sendNotice(this.#options.outbound, reply, text, { signal: this.#options.signal, ...(mention ? { mention: true } : {}) }).then(sent => {
       if (!sent && !this.#options.signal.aborted) log.warn("入站提示未送达");
     }, error => this.#report(error)));
   }

@@ -4,9 +4,10 @@ import { configurationKind } from "../../ops/config/configuration-form.ts";
 import type { ConfigurationCheckResult } from "../../ops/config/configuration-check.ts";
 import type { ListedModel } from "../../ops/config/model-list.ts";
 import { fields, textParam } from "../../ops/core/operations.ts";
-import { ApiProblem, redactText, type Route } from "./routes.ts";
+import { ApiProblem, redactText, wrapRoute, type Route } from "./routes.ts";
 import { readConfigurationState } from "../../src/core/configuration-state.ts";
 import { readOpsMaintenanceRecord } from "../../src/core/ops-maintenance-state.ts";
+import { SOURCE_DIR } from "../../ops/core/platform.ts";
 import { localHost, runtimeQuery } from "./runtime-query.ts";
 
 export type ConfigurationQuery = (action: "check" | "catalog" | "models", input: unknown, signal?: AbortSignal) => Promise<unknown>;
@@ -27,7 +28,16 @@ const ownReason = (error: unknown) => error instanceof Error && error.constructo
 
 /** Same installed runtime and service identity on Docker hosts, without stopping the service or mounting the console. @internal */
 export function configurationQuery(project: string, query = capture, host = localHost): ConfigurationQuery {
+  let cachedCatalog: { key: string; value: unknown } | undefined;
+  const catalogKey = async (signal?: AbortSignal): Promise<string> => {
+    const base = `${project}\0${SOURCE_DIR}`;
+    if (host.platform !== "linux") return base;
+    const inspected = await query("docker", ["inspect", "--format", "{{.Image}}", "mixin-bot"], { timeout: 5_000, signal }).catch(() => null);
+    return `${base}\0${inspected?.code === 0 ? inspected.stdout.trim() : "host"}`;
+  };
   return async (action, input, signal) => {
+    const key = action === "catalog" ? await catalogKey(signal) : undefined;
+    if (key !== undefined && cachedCatalog?.key === key) return cachedCatalog.value;
     const result = await runtimeQuery(project, "configuration-check", action, action === "catalog" ? undefined : input, signal, query, host);
     // A model list changes nothing: its refusals are not about the saved configuration.
     const listing = action === "models";
@@ -38,7 +48,9 @@ export function configurationQuery(project: string, query = capture, host = loca
       const value = JSON.parse(result.stdout);
       if (value.version !== 1 || value.protocol !== PROTOCOLS[action] || (action === "check" && value.success !== true)) throw new Error();
       if (listing && value.catalog !== undefined && (typeof value.catalog !== "string" || Buffer.byteLength(value.catalog) > 8 * 1024 * 1024)) throw new Error();
-      return listing ? { models: listedModels(value.models), ...value.catalog === undefined ? {} : { catalog: value.catalog } } : value;
+      const parsed = listing ? { models: listedModels(value.models), ...value.catalog === undefined ? {} : { catalog: value.catalog } } : value;
+      if (key !== undefined) cachedCatalog = { key, value: parsed };
+      return parsed;
     } catch { throw new Error("配置校验返回了不完整或不支持的结果"); }
   };
 }
@@ -60,12 +72,8 @@ function listedModels(value: unknown): ListedModel[] {
 }
 
 export function configurationRoutes(drafts: ConfigurationDrafts, query = configurationQuery(drafts.project)): Record<string, Route> {
-  const wrap = (run: Route["run"]): Route => ({ slow: true, run: async context => {
-    try { return await run(context); } catch (error) {
-      if (context.signal.aborted || error instanceof ApiProblem) throw error;
-      throw new ApiProblem(409, "input", ownReason(error) ?? `配置请求未完成：请检查字段、草稿期限、凭据及校验环境，必要时重新读取。${UNCHANGED}`);
-    }
-  } });
+  const wrap = (run: Route["run"]): Route =>
+    wrapRoute(run, error => ownReason(error) ?? `配置请求未完成：请检查字段、草稿期限、凭据及校验环境，必要时重新读取。${UNCHANGED}`);
   const revision = (value: unknown) => { if (!Number.isSafeInteger(value) || Number(value) < 0) throw new Error("草稿版本无效"); return Number(value); };
   return {
     "GET /api/configuration/state": { run: async () => {

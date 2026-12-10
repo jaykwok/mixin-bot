@@ -344,7 +344,7 @@ test("Ctrl+K 打开命令面板，输入过滤，Enter 执行；用户刷新带�
   input.value = "刷新";
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await until(() => options().length === 1, "过滤结果");
-  expect(options()[0]).toBe("刷新数据");
+  expect(options()[0]).toBe("刷新总览状态");
   input.value = "没有这一项";
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await shows("没有匹配的页面或操作");

@@ -1,5 +1,7 @@
 // Windows platform of the shared lifecycle host: the scheduled task, its job-object writer and the Windows snapshot effects.
 // No rollback/startup policy here: runDeployment owns that order and deployment-host.ts the transaction around it.
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { publish } from "../../src/lib/atomic-file.ts";
 import { codeDigest } from "./source-runtime.ts";
@@ -55,6 +57,16 @@ function windowsSession(context: DeploymentContext): DeploymentSession {
   const install = async (cancellation?: AbortSignal) => {
     const result = await writer({ command: process.execPath, args: ["install", "--frozen-lockfile"], cwd: project, env: { ...process.env }, signal: cancellation, timeoutMs: 30 * 60_000 });
     if (result.code !== 0) throw new Error("依赖安装失败");
+  };
+  const reuseFreshInstall = (): boolean => {
+    const marker = join(project, "node_modules", ".mixin-fresh-install");
+    if (!existsSync(marker) || !existsSync(join(project, "node_modules", "hono", "package.json"))) return false;
+    try {
+      const hash = (file: string) => createHash("sha256").update(readFileSync(join(project, file))).digest("hex");
+      const matches = readFileSync(marker, "utf8").trim() === `${hash("package.json")}\n${hash("bun.lock")}`;
+      rmSync(marker, { force: true });
+      return matches;
+    } catch { return false; }
   };
   return {
     writer,
@@ -132,7 +144,8 @@ function windowsSession(context: DeploymentContext): DeploymentSession {
         case "stop": await effects!.effect("stop"); return;
         case "prepare-dependencies": {
           if (deploying) {
-            await effects!.effect("prepare-directories"); await effects!.effect("save-dependencies"); await install(cancellation);
+            await effects!.effect("prepare-directories");
+            if (!reuseFreshInstall()) { await effects!.effect("save-dependencies"); await install(cancellation); }
             return;
           }
           const record = context.record();

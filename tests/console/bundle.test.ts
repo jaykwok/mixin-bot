@@ -27,7 +27,7 @@ test("页面在内存中构建：脚本、样式、图标带内容哈希，页�
 
 test("内置 Preact 与锁定的 node_modules 版本逐字节一致", async () => {
   const vendor = join(UI_DIR, "vendor", "preact"), modules = join(import.meta.dir, "../../node_modules/preact");
-  const locked = JSON.parse(await readFile(join(import.meta.dir, "../../package.json"), "utf8")).dependencies.preact;
+  const locked = JSON.parse(await readFile(join(import.meta.dir, "../../package.json"), "utf8")).devDependencies.preact;
   expect(await packageVersion(join(modules, "package.json"))).toBe(locked);
   expect(await readFile(join(vendor, "README.md"), "utf8")).toContain(`当前 ${locked}`);
   const copies: Record<string, string> = {

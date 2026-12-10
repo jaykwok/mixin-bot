@@ -11,7 +11,7 @@ import type { ConfigurationDrafts } from "../../ops/core/configuration-drafts.ts
 import { textParam } from "../../ops/core/operations.ts";
 import { undeployed } from "./recovery.ts";
 import { runtimeQuery } from "./runtime-query.ts";
-import { ApiProblem, problemOf, type Route } from "./routes.ts";
+import { wrapRoute, type Route } from "./routes.ts";
 import type { AuditLog } from "./audit.ts";
 
 type Department = { id: string; name: string };
@@ -133,14 +133,7 @@ export class DeploymentDirectory {
     return { departments: ids, names: ids.map(id => names.get(id)!), appHash: view.appHash };
   }
   routes(): Record<string, Route> {
-    const wrap = (run: Route["run"]): Route => ({ slow: true, run: async context => {
-      try { return await run(context); } catch (error) {
-        if (context.signal.aborted) throw error;
-        const mapped = problemOf(error);
-        if (mapped instanceof ApiProblem) throw mapped;
-        throw new ApiProblem(409, "input", error instanceof Error ? error.message : "部门查询失败");
-      }
-    } });
+    const wrap = (run: Route["run"]): Route => wrapRoute(run, error => error instanceof Error ? error.message : "部门查询失败");
     return {
       "POST /api/setup/directory/read": wrap(async ({ body, session }) => {
         const { draft } = object(body, ["draft"]), base = this.initial(session.label, textParam(draft)), saved = this.saved(base.application);

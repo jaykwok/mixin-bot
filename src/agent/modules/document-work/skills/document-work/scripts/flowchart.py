@@ -22,7 +22,6 @@ from pathlib import Path
 
 EMU_PER_PT = 12700
 EMU_PER_INCH = 914400
-DIAGRAM_LANGS = {"mermaid", "flowchart", "flow", "graph"}
 MAX_NODES, MAX_EDGES = 40, 80
 DARK, WHITE = "1F2937", "FFFFFF"
 WHITE_RGB = (255, 255, 255)

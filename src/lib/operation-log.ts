@@ -15,7 +15,7 @@ const appendFlags = constants.O_WRONLY | constants.O_APPEND | (constants.O_NOFOL
 function createLog(project: string, path: string): void {
   const fd = openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0), 0o600);
   try {
-    if (process.platform === "win32") return;
+    if (process.platform !== "linux") return;
     const actual = readlinkSync(`/proc/self/fd/${fd}`);
     if (actual !== join(realpathSync(join(project, "logs")), "operations", basename(path))) {
       unlinkSync(actual);

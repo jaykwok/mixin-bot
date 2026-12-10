@@ -5,7 +5,7 @@
 // door and run as their own tool tasks with their own replay policy. Scripts call the direct tools the conversation is
 // offered and the script-only tools of the extensions it selects; never model-only tools (send_*) or codemode itself.
 // `models.*` stays off. The `codemode` prompt section lists the non-deferred callable tools (deferred ones, such as
-// `document_*` and MCP, are found with `searchTools()`); namespaces come from each extension's `namespace`.
+// the `document-work` module tools and MCP, are found with `api()`); namespaces come from each extension's `namespace`.
 //
 // What this adapter adds around each call:
 // - Identity: the calling member is resolved first; a conversation without a member of this group runs nothing.
@@ -54,12 +54,6 @@ export { CodemodeStoreDoc };
 
 /** Memory a script's VM may allocate (coding-agent's limit). */
 const CODEMODE_MEMORY_LIMIT_BYTES = 256 * 1024 * 1024;
-/**
- * Estimated tokens of the tool declarations in the `codemode` section. Now that `document_*` and MCP tools are
- * `deferred: true` (discovered on demand via `searchTools()`), 3000 fits all non-deferred callable base and material tools.
-  * @internal
- */
-export const CODEMODE_INLINE_BUDGET = 3000;
 
 /** The codemode result's details: the official ones, with the nested calls' usage; `partial` while the script runs. */
 export type CodemodeDetails = Omit<CodemodeToolDetails, "calls"> & {
@@ -71,7 +65,7 @@ export type CodemodeDetails = Omit<CodemodeToolDetails, "calls"> & {
 export interface CodemodeOptions {
   /** Identity and places, as for the base tools. */
   readonly members: Pick<BaseToolsOptions, "layout" | "scope" | "venvDir">;
-  /** Estimated tokens of the tool declarations in the `codemode` section; default CODEMODE_INLINE_BUDGET. */
+  /** Estimated tokens of the tool declarations in the `codemode` section; defaults to Pi's `DEFAULT_CODEMODE_INLINE_BUDGET` (0). */
   readonly inlineBudget?: number;
   /** Runs the scripts; default a per-run `CodemodeSandbox` gated by `workers` (FIFO queue) with CODEMODE_MEMORY_LIMIT_BYTES. */
   readonly sandbox?: CodemodeSandboxBase;
@@ -84,11 +78,11 @@ export function codemodeExtension(options: CodemodeOptions): Extension {
   // Metadata/section template only when no custom sandbox is injected; each real run gets its own reserved sandbox.
   const template = options.sandbox ?? new CodemodeSandbox({ memoryLimitBytes: CODEMODE_MEMORY_LIMIT_BYTES });
   const official = {
-    inlineBudget: options.inlineBudget ?? CODEMODE_INLINE_BUDGET,
+    ...(options.inlineBudget === undefined ? {} : { inlineBudget: options.inlineBudget }),
     models: false,
   };
   const extension = createCodemodeExtension({ ...official, sandbox: template });
-  const declared = createCodemodeTool({ ...official, sandbox: template });
+  const declared = extension.tools![0]!;
   const tool: ToolRegistration = {
     ...declared,
     execute: (args, api, context) => runCodemode(options, (attempt) => createCodemodeTool({ ...official, sandbox: attempt }),

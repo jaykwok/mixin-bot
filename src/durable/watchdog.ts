@@ -6,6 +6,7 @@ import {
   type Observation, type SettledSubmissionRecord, type Submission, type ToolSlot,
 } from "@earendil-works/pi-durable";
 import { modelRequestError, RequestStopped } from "../agent/failure.ts";
+import { redactSecrets } from "../lib/redact.ts";
 import { scopeLabel, type Scope } from "../core/layout.ts";
 import { unconsumed } from "./attachments.ts";
 import { MemberDirectory } from "./identity.ts";
@@ -420,7 +421,9 @@ export class RunWatchdog {
     } else if (params.items.length + params.inFlightWaiting > 0) {
       phase = "准备中";
     }
-    if (params.live?.compactions?.length) phase = "压缩会话历史";
+    if (params.live?.compactions?.length) {
+      phase = phase === "空闲" || phase === "准备中" ? "压缩会话历史" : `${phase}（后台压缩会话历史）`;
+    }
     const waiting = Math.max(0, params.items.length - (activeInItems ? 1 : 0)) + params.inFlightWaiting;
     const running = runningTools(params.live);
     const tools = running.length ? running.join("、") : "暂无";
@@ -428,16 +431,17 @@ export class RunWatchdog {
     let text = "状态：" + phase + "\n等待处理的消息：" + waiting + "\n正在运行的工具：" + tools + attachments;
     const failed = params.live?.compactionFailure;
     if (failed !== undefined) {
-      text += `\n最近一次会话历史压缩失败：任务 ${failed.taskId}，${compactionReasonText(failed.trigger)}：${failed.error.slice(0, 300)}`;
+      text += `\n最近一次会话历史压缩失败：任务 ${failed.taskId}，${compactionReasonText(failed.trigger)}：${redactSecrets(failed.error).replace(/\s+/g, " ").trim().slice(0, 160)}`;
     }
     const retry = params.member.controlRetry ?? params.member.workerRetry;
     if (retry) {
-      text += `\n自动重试：第 ${retry.attempt} 次，约 ${Math.max(0, Math.ceil((retry.nextAt - Date.now()) / 1000))} 秒后\n最近错误：${retry.message}`;
+      const reason = redactSecrets(retry.message).replace(/\s+/g, " ").trim().slice(0, 160);
+      text += `\n自动重试：第 ${retry.attempt} 次，约 ${Math.max(0, Math.ceil((retry.nextAt - Date.now()) / 1000))} 秒后\n最近错误：${reason}`;
     }
     const shownCurrent = params.member.current ?? (activeInItems ? headStarted : undefined);
     if (shownCurrent !== undefined) {
-      text += `\n任务编号：${taskNumber(shownCurrent.requestId)}\n已用时间：${Math.floor((Date.now() - shownCurrent.startedAt) / 1000)} 秒\n最长处理时间：${this.#limits.runTimeoutMs / 1000} 秒`
-        + `\n模型无进展时限：${this.#limits.modelIdleMs / 1000} 秒\n单次模型响应时限：${this.#limits.modelResponseMs / 1000} 秒`;
+      text += `\n任务编号：${taskNumber(shownCurrent.requestId)}\n已用时间：${Math.floor((Date.now() - shownCurrent.startedAt) / 1000)} 秒`
+        + ` · 最长处理时间：${this.#limits.runTimeoutMs / 1000} 秒（无进展 ${this.#limits.modelIdleMs / 1000} 秒 · 单次响应 ${this.#limits.modelResponseMs / 1000} 秒）`;
     }
     return text;
   }

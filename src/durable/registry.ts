@@ -1,5 +1,5 @@
 // The extensions of a space's registry, in install order, after the service's own `mixin.clock` and `mixin.materials`
-// (./service.ts). The request door wraps the models and every extension's tools (./door.ts); it installs none.
+// (./space-maintainer.ts). The request door wraps the models and every extension's tools (./door.ts); it installs none.
 //
 // - `mixin.prompt`: the system prompt sections (./prompt.ts);
 // - `mixin.compaction`: context preservation across compactions (./compaction.ts);
@@ -7,7 +7,7 @@
 // - `mixin.materials-search`: materials_find, materials_grep (src/agent/materials-search.ts);
 // - `mixin.send`: send_image, send_file and, with the closeout, deliverable_register, model-only (./send.ts, ./closeout.ts);
 // - `mixin.auxiliary`: configured classifier and image tools (./auxiliary.ts);
-// - `mixin.mcp.<server>`: configured remote MCP tools per server, deferred: models load via `tool_search`, scripts via `searchTools()` (./mcp.ts);
+// - `mixin.mcp.<server>`: configured MCP tools per server, deferred: declarable tools load for models via `tool_search`, scripts via `api()` (./mcp.ts);
 // - `mixin.<module>` for each enabled module: its tools, deferred for model (`tool_search`) and callable from scripts;
 //   selecting it turns the module on for the conversation: its tools, prompt text and skills appear;
 // - `tool-search`: official `tool_search` tool for loading deferred tools on demand;

@@ -583,7 +583,7 @@ test.skipIf(process.platform !== "linux")("in-progress allocation and a successf
     expect(await separateManager.reclaim(reservation.id)).toMatchObject({ status: "deferred", reason: "task-allocation-live" });
     const sameManagerReclaim = tasks.reclaim(reservation.id); resume(); const task = await allocating;
     expect(await sameManagerReclaim).toMatchObject({ status: "deferred", reason: "task-owner-live" });
-    expect((await tasks.describe(task.id, temp)).phase).toBe("active");
+    expect((await savedReceipt(control, task.id)).phase).toBe("active");
     await task.seal(); expect((await tasks.reclaim(task.id)).status).toBe("removed");
   } finally { resume(); await f.cleanup(); }
 });
@@ -622,7 +622,7 @@ test.skipIf(process.platform !== "linux")("a create completed after failed seali
   try {
     await expect(task.run({ command: "bun", args: [], cwd: task.path, timeoutMs: 1000 })).rejects.toThrow("acknowledgement timed out");
     await expect(task.seal()).rejects.toThrow("No such container");
-    expect((await tasks.describe(task.id, temp)).phase).toBe("stopping");
+    expect((await savedReceipt(control, task.id)).phase).toBe("stopping");
     expect(pending).toBeDefined(); await backend.driver.run(pending!);
     const recovered = new RootlessTasks(control, image, backend.driver);
     expect((await recovered.reclaim(task.id)).status).toBe("removed");
@@ -692,7 +692,7 @@ test.skipIf(process.platform !== "linux")("reclaim restart requires a daemon ack
     offline = true;
     const recovered = new RootlessTasks(control, image, driver);
     await expect(recovered.reclaim(task.id)).rejects.toThrow("daemon 不可用");
-    expect((await recovered.describe(task.id, temp)).phase).toBe("stopping");
+    expect((await savedReceipt(control, task.id)).phase).toBe("stopping");
     offline = false;
     expect((await recovered.reclaim(task.id)).status).toBe("removed");
     expect((await recovered.reclaim(task.id)).status).toBe("removed");
@@ -719,7 +719,7 @@ test.skipIf(process.platform !== "linux")("lost start acknowledgement retires th
     await expect(task.run({ command: "bun", args: [], cwd: task.path, timeoutMs: 1000 })).rejects.toThrow("lost start acknowledgement");
     await expect(task.seal({ discardScratch: true })).rejects.toThrow("撤销未确认");
     expect(retiredBeforeScratch).toBe(true); expect(backend.containers.size).toBe(0);
-    expect(await readFile(privatePath, "utf8")).toBe("keep until retired"); expect((await tasks.describe(task.id, temp)).phase).toBe("stopping");
+    expect(await readFile(privatePath, "utf8")).toBe("keep until retired"); expect((await savedReceipt(control, task.id)).phase).toBe("stopping");
     unconfirmed = false; await task.seal({ discardScratch: true });
     await expect(readFile(privatePath)).rejects.toThrow("ENOENT");
     expect((await tasks.reclaim(task.id)).status).toBe("removed");
@@ -744,7 +744,7 @@ test.skipIf(process.platform !== "linux")("reclaiming recovery keeps its deletio
     await rm(join(task.path, ".."), { recursive: true }); offline = true;
     const recovered = new RootlessTasks(control, image, driver);
     await expect(recovered.reclaim(task.id)).rejects.toThrow("daemon 不可用");
-    expect((await recovered.describe(task.id, temp)).phase).toBe("reclaiming");
+    expect((await savedReceipt(control, task.id)).phase).toBe("reclaiming");
     offline = false; expect((await recovered.reclaim(task.id)).status).toBe("removed");
     expect((await recovered.reclaim(task.id)).status).toBe("removed");
   } finally { await f.cleanup(); }
@@ -796,7 +796,7 @@ test.skipIf(process.platform !== "linux")("definitive daemon rejection on create
     await expect(uncertain.run({ command: "bun", args: [], cwd: uncertain.path, timeoutMs: 1000 })).rejects.toThrow("Cannot connect to the Docker daemon");
     const afterDisconnect = await savedReceipt(control, uncertain.id);
     expect(afterDisconnect.pendingNames).toHaveLength(1);
-  } finally { tasks.close(); await f.cleanup(); }
+  } finally { await f.cleanup(); }
 });
 
 test.skipIf(process.platform !== "linux")("seal cleans snapshots/<id> in finally even if scratch removal fails, and reclaim cleans snapshots/<id> when work removal defers", async () => {
@@ -826,7 +826,7 @@ test.skipIf(process.platform !== "linux")("seal cleans snapshots/<id> in finally
     await writeFile(join(second.path, "../.manager-owner"), "foreign");
     await expect(tasks.reclaim(second.id)).rejects.toThrow("实体登记不匹配");
     expect(await readdir(join(control, "snapshots"))).not.toContain(second.id);
-  } finally { tasks.close(); await f.cleanup(); }
+  } finally { await f.cleanup(); }
 });
 
 test("ReceiptSweep rotates cleanly across >20 members and >200 receipts without livelock or leaked directory handles", async () => {
@@ -884,6 +884,31 @@ test("ReceiptSweep rotates cleanly across >20 members and >200 receipts without 
     expect(maxEntriesInTick).toBeLessThanOrEqual(128);
     expect([...store.values()].every(r => r.phase === "removed")).toBe(true);
     expect(await readdir(receiptsDir)).toEqual([]);
-    sweep.close();
   } finally { await f.cleanup(); }
 }, 30_000);
+
+test("ReceiptSweep.tick unlinks removed receipts even when referenced and skips reference lookup for non-reclaimable phases", async () => {
+  const f = await tempFixture("sweep-removed-referenced-");
+  try {
+    const { realpath } = await import("node:fs/promises");
+    const controlRoot = join(f.root, "control"), receiptsDir = join(controlRoot, "receipts"), tempDir = join(f.root, "member");
+    await Promise.all([mkdir(receiptsDir, { recursive: true }), mkdir(tempDir, { recursive: true })]);
+    const canonTemp = await realpath(tempDir);
+    const removedId = randomUUID(), archivedId = randomUUID(), freshId = randomUUID(), dueId = randomUUID();
+    const store = new Map<string, any>([
+      [removedId, { id: removedId, temp: canonTemp, role: "worker", phase: "removed", createdAt: 1 }],
+      [archivedId, { id: archivedId, temp: canonTemp, role: "worker", phase: "archived", createdAt: 1 }],
+      [freshId, { id: freshId, temp: canonTemp, role: "worker", phase: "writers-reaped", createdAt: 2_000 }],
+      [dueId, { id: dueId, temp: canonTemp, role: "worker", phase: "writers-reaped", createdAt: 1 }],
+    ]);
+    for (const [id, receipt] of store) await writeFile(join(receiptsDir, `${id}.json`), JSON.stringify(receipt));
+    const checked: string[] = [], reclaimed: string[] = [];
+    const control = { root: controlRoot, async initialize() {}, async load(id: string) { return structuredClone(store.get(id)); }, async save() {} };
+    const refs = { includes(target: string) { checked.push(target); return true; } };
+    const sweep = new ReceiptSweep(control as never, new KeyedQueue(), async (id) => { reclaimed.push(id); return { name: id, status: "removed" }; });
+    expect(await sweep.tick(tempDir, 1_000, refs as never, new Set())).toEqual([]);
+    expect(reclaimed).toEqual([]);
+    expect(checked).toEqual([join(canonTemp, ".isolated-work", dueId)]);
+    expect((await readdir(receiptsDir)).sort()).toEqual([`${archivedId}.json`, `${dueId}.json`, `${freshId}.json`].sort());
+  } finally { await f.cleanup(); }
+});

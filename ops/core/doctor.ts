@@ -159,7 +159,7 @@ export async function doctorReport(input: DoctorInput): Promise<DoctorReport> {
   rows.push(existsSync(join(project, "data/config/app-bot.json")) ? row("data/config/app-bot.json", "pass", "已配置（不显示凭据）")
     : row("data/config/app-bot.json", "fail", "缺少（服务拒绝启动）", `使用 ${hint("configure-app-bot")} 填写 AppID 和 AppSecret。`));
 
-  // The whole model configuration at once: providers and credentials in models.json, the choice in the Pi settings.
+  // The whole model configuration at once: custom providers/overrides in models.json, built-in credentials in auth.json, and the choice in Pi settings.
   const models = "模型配置（models.json + Pi 设置）";
   rows.push(input.models === "valid" ? row(models, "pass", "有效")
     : input.models === "busy" ? row(models, "fail", "部署、升级或运维操作尚未完成，未检查", `完成或回滚上次操作（${hint("resume")} / ${hint("rollback")}）后重新体检。`)

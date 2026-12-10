@@ -4,7 +4,7 @@
 // text saved among the member's results.
 import { mkdir } from "node:fs/promises";
 import { defineExtension, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
-import { createMcpResultSchema, createMcpToolName, limitMcpContent, mcpNamespace, mcpServerSummary, normalizeMcpInputSchema, toMcpModelContent } from "@earendil-works/pi-mcp";
+import { createMcpResultSchema, createMcpToolName, isMcpInputSchemaDeclarable, limitMcpContent, mcpNamespace, mcpServerSummary, normalizeMcpInputSchema, toMcpModelContent } from "@earendil-works/pi-mcp";
 import type { McpCatalogueTool, McpTools } from "../integrations/mcp.ts";
 import type { RequestDoor } from "./door.ts";
 import { memberTool, type BaseToolsOptions } from "./tools.ts";
@@ -44,11 +44,13 @@ export function mcpExtensions(options: BaseToolsOptions, manager: McpTools, door
     const entry = manager.catalogue[at]!;
     let group = byServer.get(entry.server.name);
     if (!group) { group = { server: entry.server, tools: [] }; byServer.set(entry.server.name, group); }
+    const parameters = normalizeMcpInputSchema(entry.tool.inputSchema);
     group.tools.push(memberTool({
       name: names[at]!, description: entry.tool.description ?? `Call ${entry.tool.name} on ${entry.server.name}.`,
-      parameters: normalizeMcpInputSchema(entry.tool.inputSchema),
+      parameters,
       structuredOutputSchema: createMcpResultSchema(entry.tool.outputSchema),
-      callers: ["model", "tools"], deferred: true,
+      // Property names outside strict provider rules (e.g. `$vectorSearch`) stay script-only so tool_search cannot break a request.
+      callers: isMcpInputSchemaDeclarable(parameters) ? ["model", "tools"] : ["tools"], deferred: true,
       async run(args, { phone, places }, call) {
         if (!call.signal) throw new Error("MCP 工具需要可取消的任务");
         const resultsBase = places.artifactsDir ?? places.tempDir;

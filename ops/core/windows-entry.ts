@@ -215,7 +215,7 @@ async function defaultFindBun(env: NodeJS.ProcessEnv, capture = defaultSpawnCapt
     env.USERPROFILE ? join(env.USERPROFILE, ".bun\\bin\\bun.exe") : null,
     env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "Microsoft\\WinGet\\Links\\bun.exe") : null,
   ];
-  return probeExecutable(candidates, text => versionAtLeast(text, [1, 4, 4]), capture);
+  return probeExecutable(candidates, text => versionAtLeast(text, [1, 4, 5]), capture);
 }
 
 async function defaultFindGit(env: NodeJS.ProcessEnv, capture = defaultSpawnCaptured): Promise<string | null> {
@@ -396,7 +396,7 @@ function hasDisallowedInput(ctx: EntryContext, allowed: readonly string[]): bool
 async function invokeCore(ctx: EntryContext, coreArgs: string[], extraEnv: Record<string, string> = {}): Promise<number> {
   if (ctx.deps.invokeCore) return ctx.deps.invokeCore(coreArgs, ctx, extraEnv);
   const bunPath = await ctx.deps.findBun(ctx.env);
-  if (!bunPath) { fail(ctx, "找不到 Bun 1.4.4 或更高版本"); return 1; }
+  if (!bunPath) { fail(ctx, "找不到 Bun 1.4.5 或更高版本"); return 1; }
   const argv = ["--no-env-file", join(ctx.source, "ops/core/cli.ts"), ...coreArgs, "--project", ctx.project, ...(ctx.json ? ["--json"] : [])];
   return ctx.deps.spawnAttached([bunPath, ...argv], { cwd: ctx.project, env: { ...ctx.env, ...extraEnv } });
 }
@@ -423,8 +423,8 @@ async function showDoctor(ctx: EntryContext, asJson: boolean): Promise<{ ok: boo
   const bunPath = await ctx.deps.findBun(ctx.env);
   const doctorEntry = join(ctx.source, "ops/core/doctor.ts");
   if (!bunPath) {
-    const detail = "没有可用的 Bun 1.4.4 或更高版本，未体检";
-    const fix = "安装 Bun 1.4.4 或更高版本（https://bun.sh/docs/installation）后重试。";
+    const detail = "没有可用的 Bun 1.4.5 或更高版本，未体检";
+    const fix = "安装 Bun 1.4.5 或更高版本（https://bun.sh/docs/installation）后重试。";
     if (asJson) return { ok: false, code: 1, json: JSON.stringify(doctorUnavailableReport(ctx.port, "宿主机 Bun", detail, fix)) };
     ctx.out(`[x] 宿主机 Bun：${detail}\n    ${fix}\n`);
     return { ok: false, code: 1 };
@@ -549,7 +549,7 @@ function pinnedCorePath(project: string, pending: DeploymentState): string | nul
 
 async function invokePendingDeployment(ctx: EntryContext, action: "continue" | "rollback", confirmation = ""): Promise<number> {
   const bunPath = await ctx.deps.findBun(ctx.env);
-  if (!bunPath) { fail(ctx, "找不到 Bun 1.4.4 或更高版本"); return 1; }
+  if (!bunPath) { fail(ctx, "找不到 Bun 1.4.5 或更高版本"); return 1; }
   let coreFile = join(ctx.source, "ops/core/cli.ts");
   try {
     const pending = loadDeploymentState(ctx.project);

@@ -14,8 +14,8 @@ export const RUNTIME_GROUPS: { label: string; description: string; options: Runt
     { key: "BOT_MAX_ACTIVE_REQUESTS", label: "请求并发上限", description: "已接收但尚未完成清理的普通请求总数；超限时提示稍后重试。" },
     { key: "BOT_ATTACHMENT_CONCURRENCY", label: "附件并发", description: "同时读取、上传小附件的数量，用于控制内存峰值。" },
   ] },
-  { label: "收到提示", description: "提问后先回一句“收到，正在处理”", options: [
-    { key: "BOT_ACKNOWLEDGE_IDLE_MINUTES", label: "收到提示间隔", unit: "分钟", description: "单聊：成员第一次提问，或超过这段时间没有对话后的第一条提问，先回一句“收到，正在处理”。群聊：回过这句后，这段时间内群里任何人的提问都不再回。0 表示关闭，最长 1440 分钟。应用后重启生效。" },
+  { label: "慢任务提示", description: "处理超过 10 秒时补发轻量进度提示", options: [
+    { key: "BOT_ACKNOWLEDGE_IDLE_MINUTES", label: "慢任务提示开关（大于 0 开启）", unit: "分钟", description: "大于 0 时，快速答复不额外发“收到”气泡；单次处理超过 10 秒仍未完成时发一条轻量进度提示（附 /status 与 /stop）。设为 0 表示关闭。应用后重启生效。" },
   ] },
   { label: "超时与退出", description: "整轮、模型、工具、交付及关机时限", options: [
     { key: "BOT_RUN_TIMEOUT_SECONDS", label: "整轮处理时限", unit: "秒", description: "覆盖准备、模型、工具与最终交付；其他时限仍受整轮剩余时间约束。" },

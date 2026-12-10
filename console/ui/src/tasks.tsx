@@ -147,17 +147,20 @@ export function useFollowed(): { followed: Followed[]; shown: string | null; han
  * A button that previews `operation`; the sheet that follows shows what will be done and until when the preview holds, and
  * hands the task over on confirmation. `danger`: the confirmation is red (the button itself only says it in red).
  */
-export function TaskAction({ operation, params, children, disabled, danger = false, primary = false, onStarted, release }: {
-  operation: string; params: Record<string, unknown>; children: ComponentChildren; disabled?: boolean; danger?: boolean; primary?: boolean; onStarted?: (task: TaskView) => void; release?: string;
+export function TaskAction({ operation, params, children, disabled, danger = false, primary = false, autoPreview = false, onStarted, release }: {
+  operation: string; params: Record<string, unknown>; children: ComponentChildren; disabled?: boolean; danger?: boolean; primary?: boolean; autoPreview?: boolean; onStarted?: (task: TaskView) => void; release?: string;
 }) {
   // The preview's expiry is the server's: `now` and `received` are server time.
   const [plan, setPlan] = useState<Plan | null>(null), [error, setError] = useState(""), [busy, setBusy] = useState(false), [now, setNow] = useState(serverTime);
   const [submitting, setSubmitting] = useState(false), [received, setReceived] = useState(0);
   // The console refused this preview (facts changed, plan used or expired, executor unavailable): only a new preview can go on.
   const [refused, setRefused] = useState(false);
-  const key = useRef(""), lock = useRef(false), live = useRef(true);
+  const key = useRef(""), lock = useRef(false), live = useRef(true), autoTriggered = useRef(false);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   useEffect(() => { if (!plan) return; const timer = setInterval(() => setNow(serverTime()), 1000); return () => clearInterval(timer); }, [plan]);
+  useEffect(() => {
+    if (autoPreview && !disabled && !autoTriggered.current) { autoTriggered.current = true; void preview(); }
+  }, [autoPreview, disabled]);
   const preview = async () => {
     if (lock.current) return; lock.current = true; setBusy(true); setError(""); setRefused(false);
     try {

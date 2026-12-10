@@ -28,13 +28,16 @@ function settingRows(index: number, value: Summaries[number]): [string, string][
       const model = value as Summaries[0];
       if (!model) return [["模型", "未配置"]];
       const thinking = model.thinking ? `${model.thinking.level}（${model.thinking.source === "model" ? "此模型单独设置" : "全局默认"}）` : "未设置（按模型默认）";
-      return [["模型", `${model.provider}/${model.model}`], ["模型 · 思考强度", thinking],
+      const authLabel = model.authSource === "oauth" ? "账号登录（OAuth · auth.json）"
+        : model.authSource === "api_key" ? "API 密钥（auth.json）"
+        : model.authSource === "models_json" ? "API 密钥（models.json）" : "环境变量或外部凭据";
+      return [["模型", `${model.provider}/${model.model}`], ["模型 · 凭据", authLabel], ["模型 · 思考强度", thinking],
         ["模型 · 全局上下文上限", model.modelLimits?.contextWindow ? `${model.modelLimits.contextWindow} token` : "使用模型默认值"],
         ["模型 · 全局最大输出", model.modelLimits?.maxTokens ? `${model.modelLimits.maxTokens} token` : "使用模型默认值"]];
     }
     case 1: {
       const auxiliary = value as Summaries[1];
-      return auxiliary.enabled ? [["辅助模型 · 分类", auxiliary.classifier ?? "未设置"], ["辅助模型 · 识图", auxiliary.image ?? "未设置"],
+      return auxiliary.enabled ? [["辅助模型 · 分类", auxiliary.classifier ?? "未设置"], ["辅助模型 · 生图", auxiliary.image ?? "未设置"],
         ["辅助模型 · 并发上限", String(auxiliary.maxConcurrent)], ["辅助模型 · 分类重试", `${auxiliary.classifierRetries} 次`]] : [["辅助模型", "未启用"]];
     }
     case 2: {

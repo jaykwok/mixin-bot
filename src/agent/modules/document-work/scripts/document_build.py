@@ -271,6 +271,8 @@ class WordBuilder:
                 run.bold = True
             if item.get("italic"):
                 run.italic = True
+            if item.get("strike"):
+                run.font.strike = True
             if item.get("code"):
                 run.font.name = "Consolas"
                 run._r.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), "微软雅黑")
@@ -779,6 +781,8 @@ class SlideBuilder:
                 self.style_run(run, size, bold=True if item.get("bold") else bold, color=color, font="Consolas" if item.get("code") else None)
                 if item.get("italic"):
                     run.font.italic = True
+                if item.get("strike"):
+                    run.font._element.set("strike", "sngStrike")
                 if item.get("link"):
                     run.hyperlink.address = item["link"]
 

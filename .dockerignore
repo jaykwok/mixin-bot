@@ -2,6 +2,9 @@
 .vscode
 .venv
 .claude
+.console
+console
+ops/core
 agents
 backup
 tmp

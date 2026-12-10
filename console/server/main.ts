@@ -24,6 +24,7 @@ import { UploadStore } from "./uploads.ts";
 import { BackupForms } from "./backup-forms.ts";
 import { ConfigurationDrafts, taskDrafts } from "../../ops/core/configuration-drafts.ts";
 import { configurationRoutes } from "./configuration-routes.ts";
+import { ProviderAuthSessions } from "./provider-auth-routes.ts";
 import { departmentQuery, DeploymentDirectory } from "./deployment-directory.ts";
 import { HostSetup } from "./setup-routes.ts";
 import { settleCreatedDependencies } from "./host-dependencies.ts";
@@ -106,6 +107,7 @@ async function main(argv: string[]): Promise<number | undefined> {
   setInterval(() => auth.sweep(), 60_000).unref();
   const audit = new AuditLog(join(dir, "audit"));
   const forms = new FormRoutes(PROJECT_DIR, audit);
+  const providerAuth = new ProviderAuthSessions(PROJECT_DIR, audit); auth.onEnd(label => providerAuth.end(label));
   const pushes = new PushRoutes(PROJECT_DIR, audit); auth.onEnd(label => pushes.end(label));
   const pushPage = new PushPage(PROJECT_DIR, audit); auth.onEnd(label => pushPage.end(label));
   const deploymentDirectory = new DeploymentDirectory(PROJECT_DIR, departmentQuery(PROJECT_DIR), Date.now, configurations, audit); auth.onEnd(label => deploymentDirectory.end(label));
@@ -134,6 +136,7 @@ async function main(argv: string[]): Promise<number | undefined> {
     dataReads.abort(new Error("代码已变化，请重新运行控制台"));
     exporter.endAll("代码已变化，请重新运行控制台");
     pushPage.endAll("代码已变化，请重新运行控制台");
+    providerAuth.endAll("代码已变化，请重新运行控制台");
     void queries.stop().catch(() => { console.error("旧版查询回收失败，请检查运维日志。"); });
   });
   setQueryRunner((command, args, options) => {
@@ -146,7 +149,7 @@ async function main(argv: string[]): Promise<number | undefined> {
   const server = startServer({
     port: choice.port, guard: guardConfig(choice.port, forwarded === undefined ? [] : [forwarded]),
     bundle, auth, instanceId, current: read => fence.current(read ? CODE_CHECK_MS : 0), dataSignal: dataReads.signal, overview: () => loadOverview(info),
-    routes: { ...conversationRoutes({ bot, audit, views, takeover: bot }), ...statsRoutes({ bot, audit, views, root: data }), ...exporter.routes(), ...readRoutes(PROJECT_DIR, audit), ...forms.routes(), ...pushes.routes(), ...pushPage.routes(), ...materialsRoutes(PROJECT_DIR, audit), ...uploads.routes(), ...backups.routes(), ...configurationRoutes(configurations), ...lifecycleRoutes(PROJECT_DIR), ...upgradeRoutes(PROJECT_DIR), ...deploymentDirectory.routes(), ...setup.routes(), ...fileRoutes(PROJECT_DIR),
+    routes: { ...conversationRoutes({ bot, audit, views, takeover: bot }), ...statsRoutes({ bot, audit, views, root: data }), ...exporter.routes(), ...readRoutes(PROJECT_DIR, audit), ...forms.routes(), ...pushes.routes(), ...pushPage.routes(), ...materialsRoutes(PROJECT_DIR, audit), ...uploads.routes(), ...backups.routes(), ...configurationRoutes(configurations), ...providerAuth.routes(), ...lifecycleRoutes(PROJECT_DIR), ...upgradeRoutes(PROJECT_DIR), ...deploymentDirectory.routes(), ...setup.routes(), ...fileRoutes(PROJECT_DIR),
       ...taskRoutes({ tasks, plans, observers, audit, hosting: hostingCheck, current: () => fence.current(), prepare: operationPreparer(PROJECT_DIR, views, undefined, uploads, backups, forms, configurations, deploymentDirectory),
         created: request => { uploads.bind(request); backups.bind(request); for (const { draft, digest } of taskDrafts(request)) configurations.bind(draft, digest, request.id); },
         cleanup: async request => {
@@ -173,6 +176,7 @@ async function main(argv: string[]): Promise<number | undefined> {
     clearInterval(versionTimer);
     exporter.endAll();
     pushPage.endAll();
+    providerAuth.endAll();
     auth.revokeAll();
     try { removeInstance(dir, instanceId); } catch {}
     return Promise.all([server.stop(true), queries.stop()]);

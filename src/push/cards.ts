@@ -4,8 +4,9 @@
 // Buttons carry `{ k: "push", p: <push ID>, a: <action>, v: <card version>, o?: <option index>, f?: <forward ID> }`, in
 // their data and again in their callback address, which some clients bring back when they drop the data. Every
 // update of a card raises its version, so a redelivered click or one on a button the card no longer shows names an older
-// version: the service then only refreshes the card to its current state (./service.ts). Replies have no buttons: the
-// recipient writes to the bot and the conversation records the reply (./tools.ts push_reply).
+// version: the service then only refreshes the card to its current state (./service.ts). Reply cards show only 「已收到」
+// until acknowledged or replied (in groups it stays to count clicks); the recipient writes to the bot and the
+// conversation records the reply (./tools.ts push_reply).
 import { formatSize } from "@earendil-works/pi-coding-agent";
 import type { CardButton, CardContent } from "../integrations/open-platform/messages.ts";
 import { escapeInline } from "../durable/outbound.ts";
@@ -69,8 +70,9 @@ function clickAddress(data: ButtonData): string {
 }
 
 function card(title: string, content: string, status: { name: string; color: string }, buttons: CardButton[], msgUid: string | null, invalid = false): CardContent {
-  return { title, content, status, invalid, pcLayout: buttons.length ? [buttons.map(item => item.index)] : [], tailFields: buttons,
-    ...(msgUid ? { msgUid } : {}) };
+  const pcLayout: number[][] = [];
+  for (let i = 0; i < buttons.length; i += 2) pcLayout.push(buttons.slice(i, i + 2).map(item => item.index));
+  return { title, content, status, invalid, pcLayout, tailFields: buttons, ...(msgUid ? { msgUid } : {}) };
 }
 
 /** The part of a click event a push card sent, from the button's data or else its callback address: undefined for anything else. */
@@ -208,7 +210,11 @@ function targetLines(push: Push, list: PreviewView["people"], names: number): st
     ...(target.people.length ? [`个人 ${peopleText(target.people.map(person => ({ name: person.name, member: person.phone })), Math.min(ASKED_PEOPLE, names))}`] : []),
     ...(target.groups?.length ? [groupsText(target.groups, names)] : []),
   ];
-  return [`**对象**：${asked.join("；")}`, `**名单**：${people.length ? peopleText(people, names) : "没有人"}（按点「确认推送」时的通讯录展开，不含你自己）`, ...left];
+  return [
+    `**对象**：${asked.join("；")}`,
+    ...(people.length === 0 && groups.length > 0 ? [] : [`**名单**：${people.length ? peopleText(people, names) : "没有人"}（按点「确认推送」时的通讯录展开，不含你自己）`]),
+    ...left,
+  ];
 }
 
 /** What happens on the way: when the pusher hears of the progress, and whether the card goes again to those who have not answered. */
@@ -285,7 +291,7 @@ function previewWith(view: PreviewView, now: number, names: number): CardContent
   const title = `${push.target.of ? "补推送预览" : "推送预览"}：${push.subject}`;
   switch (push.state) {
     case "preview":
-      lines.push("核对无误后点「确认推送」才会发出；不推送请点「取消」。", "", `推送编号 ${push.id}`);
+      lines.push("核对无误后点「确认推送」才会发出；不推送请点「取消」。需要修改时，直接发消息告诉我要改哪里，会生成新预览。", "", `推送编号 ${push.id}`);
       return card(title, lines.join("\n"), { name: "待确认", color: COLOR.waiting },
         [button(push, push.previewVersion, 1, "确认推送", "confirm", 1), button(push, push.previewVersion, 2, "取消", "cancel", 2)], push.previewCard);
     case "cancelled":

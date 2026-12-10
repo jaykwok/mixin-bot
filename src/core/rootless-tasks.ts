@@ -21,7 +21,7 @@ import { DiscardJournals, sameEntry, type DiscardJournal } from "./task-runtime/
 import { allocationProof, discardInternalTree, removeTree, workPath } from "./task-runtime/entities.ts";
 import { assertReadOnlyExport, selectInputs, snapshotInput, validateWork, workerEnvironment } from "./task-runtime/inputs.ts";
 import * as phases from "./task-runtime/phases.ts";
-import { ReceiptSweep, type ResultSettled } from "./task-runtime/sweep.ts";
+import { ReceiptSweep } from "./task-runtime/sweep.ts";
 
 export type { TaskDriver } from "./task-runtime/containers.ts";
 export type { TaskStorage } from "./task-runtime/control.ts";
@@ -175,7 +175,7 @@ export class RootlessTasks {
           }
           throw error;
         }
-        receipt.containers.push(cid); receipt.mounts[cid] = bindings; receipt.pendingNames = receipt.pendingNames.filter(candidate => candidate !== name); await this.#control.save(receipt);
+        receipt.containers.push(cid); receipt.mounts[cid] = bindings; delete receipt.mounts[name]; receipt.pendingNames = receipt.pendingNames.filter(candidate => candidate !== name); await this.#control.save(receipt);
         await this.#containers.inspect(receipt, cid);
         const result = await this.#containers.runToEnd(receipt, cid, { signal, timeoutMs: options.timeoutMs, onData: options.onData, onOutput: options.onOutput });
         await validateWork(path);
@@ -381,11 +381,7 @@ export class RootlessTasks {
       if ((await this.#discards.load(id, { destination, evidence }))?.phase === "removed") await this.#discards.drop(id);
     });
   }
-  async sweep(tempDir: string, before: number, references: ReferenceText, excluded: ReadonlySet<string> = new Set(),
-    settled?: ResultSettled): Promise<DirectoryRemoval[]> {
-    return this.#queue.run("sweep", () => this.#sweep.tick(tempDir, before, references, excluded, settled));
-  }
-  close(): void {
-    this.#sweep.close();
+  async sweep(tempDir: string, before: number, references: ReferenceText, excluded: ReadonlySet<string> = new Set()): Promise<DirectoryRemoval[]> {
+    return this.#queue.run("sweep", () => this.#sweep.tick(tempDir, before, references, excluded));
   }
 }

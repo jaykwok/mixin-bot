@@ -7,7 +7,7 @@
     "src/lib/process-supervisor.ts!",
     "src/durable/sqlite-worker.ts!",
     "src/agent/modules/*/scripts/*.ts!",
-    "ops/config/{configure,configure-relay,configuration-check,configuration-apply,configuration-install,directory-scope,directory-query,runtime-apply,runtime-settings,validate-models}.ts!",
+    "ops/config/{configure,configure-app-bot,configure-relay,configuration-check,configuration-apply,configuration-install,directory-scope,directory-query,provider-auth,runtime-apply,runtime-settings,validate-models}.ts!",
     "console/server/{start,main,executor,read-cli}.ts!",
     "ops/core/check-plan.ts!",
     "ops/core/console-stage.ts!",

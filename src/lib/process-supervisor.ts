@@ -7,18 +7,19 @@ import { assertReceiptDirectory, writeProcessReceipt, type ProcessReceipt } from
 import { enterLinuxSubreaper, enterWindowsJob } from "./process-tree-native.ts";
 
 const startedAt = performance.now();
+const stdioMode = process.argv[2] === "--stdio";
 function event(phase: string, data: Record<string, unknown> = {}) {
-  if (process.env.MIXIN_PROCESS_EVENTS !== "1") return;
+  if (stdioMode || process.env.MIXIN_PROCESS_EVENTS !== "1") return;
   try { writeSync(3, JSON.stringify({ phase, elapsedMs: performance.now() - startedAt, ...data }) + "\n"); } catch {}
 }
 
 let terminate: (code: number) => Promise<never>;
-const receipt: ProcessReceipt | undefined = process.env.MIXIN_PROCESS_REAP_RECEIPT && process.env.MIXIN_PROCESS_EVENTS === "1"
+const receipt: ProcessReceipt | undefined = !stdioMode && process.env.MIXIN_PROCESS_REAP_RECEIPT && process.env.MIXIN_PROCESS_EVENTS === "1"
   ? JSON.parse(process.env.MIXIN_PROCESS_REAP_RECEIPT) : undefined;
 if (receipt) assertReceiptDirectory(receipt);
 if (process.platform === "win32") {
   const job = enterWindowsJob({
-    name: process.env.MIXIN_PROCESS_EVENTS === "1" ? String(process.env.MIXIN_PROCESS_JOB) : undefined,
+    name: !stdioMode && process.env.MIXIN_PROCESS_EVENTS === "1" ? String(process.env.MIXIN_PROCESS_JOB) : undefined,
     failureLabel: "无法启用 Windows 进程作业监督",
   });
   terminate = async (code) => {
@@ -43,7 +44,6 @@ if (process.platform === "win32") {
 
 event("supervisor-ready", { pid: process.pid, detail: `jit=${process.env.BUN_JSC_jitMemoryReservationSize ?? "default"}` });
 let finishing = false;
-const stdioMode = process.argv[2] === "--stdio";
 let stdioChild: ReturnType<typeof spawn> | undefined;
 function finish(code: number): void {
   if (finishing) return;

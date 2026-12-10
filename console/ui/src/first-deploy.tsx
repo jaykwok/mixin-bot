@@ -115,7 +115,7 @@ export function FirstDeployWizard({ platform, consolePort }: { platform: Console
     !directory && "未保存通讯录范围", !portValid ? "端口无效" : Number(port) === consolePort && `端口 ${port} 是控制台正在用的端口`].filter((value): value is string => !!value);
   const started = (accepted: { id: string }) => { setTask(accepted.id); setRound(value => value + 1); };
   return <>
-    <Section title="首次部署" footer="配置草稿和单独保存的通讯录范围保存在本机，确认部署后才写入正式配置并创建服务。">
+    <Section title="首次部署" footer="配置草稿和单独保存的通讯录范围保存在本机，确认部署后才写入正式配置并创建服务；内置服务商 API 密钥和 OAuth 登录除外，保存或完成后会立即写入 data/runtime/pi/auth.json。">
       <Row icon="server" tint="blue" title="在浏览器中完成首次部署"
         detail="完成下面各项，通讯录范围可以先保存，最后预览并确认。部署在后台运行，关掉网页不会取消；完成后控制台自动切换到已部署的状态。" />
     </Section>
@@ -139,7 +139,7 @@ export function FirstDeployWizard({ platform, consolePort }: { platform: Console
           onStarted={started}>预览首次部署</TaskAction>
       </Row>
       {running && taskEnded(running.task?.state) && running.task?.state !== "succeeded" && <div class="group-note form-error" role="alert">
-        首次部署没有完成：{running.task?.result?.message ?? "原因见任务详情"}。表单已放下这次交给部署的草稿，请在第 2、3 步重新填写密钥并校验后再部署。</div>}
+        首次部署没有完成：{running.task?.result?.message ?? "原因见任务详情"}。表单已放下这次交给部署的草稿，请在第 2、3 步重新核对并校验后再部署（应用密钥和自定义模型密钥需重新填写，已写入 auth.json 的内置服务商凭据仍保留）。</div>}
       {busy && <div class="row"><Spinner label="正在部署…" /></div>}
     </Section>
   </>;

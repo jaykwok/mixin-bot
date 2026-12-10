@@ -16,7 +16,7 @@
 
 ## 需要脚本的情况
 
-目录、交叉引用、复杂表格合并单元格、多节不同页眉等，直接在 `bash` 中用 `"$PI_PYTHON" "$PI_USER_TMP/adjust.py" "<上一步返回的 output 路径>"` 处理成稿副本（成稿位于上一步返回的精确 `output` 路径，不在 `$PI_USER_TMP` 根目录）。起点：
+目录、交叉引用、复杂表格合并单元格、多节不同页眉等，直接在 `bash` 中用 `"$PI_PYTHON" "$PI_USER_TMP/adjust.py" "<上一步返回的 output 路径>"` 处理成稿副本（成稿位于上一步返回的精确 `output` 路径，不在 `$PI_USER_TMP` 根目录；隔离任务模式下每条命令的 `$PI_USER_TMP` 独立，不能依赖 `tmp.rglob` 扫描前序产物，须将脚本和 `output` 路径显式列入 `input_paths`）。起点：
 
 ```python
 import os
@@ -49,7 +49,7 @@ doc.save(tmp / '成稿-调整.docx')
 问题处理、审批、验收等带判断和回退的流程，用 Mermaid 子集描述（写法见 [slides.md](slides.md#带分支的流程图)），有两种进入 Word 的方式：
 
 - 新文档或新章节：在 `content` 的 Markdown 里写 ```` ```mermaid ```` 代码块，生成时自动转成插图并居中。
-- 现有文档：把 Mermaid 写到 `$PI_USER_TMP/flow.mmd`，把上一步返回的精确 `output` 路径传给本 skill 的 `scripts/flowchart.py`，生成插图并插到指定段落之后（中间临时 PNG 会自动清理）：
+- 现有文档：把 Mermaid 写到 `$PI_USER_TMP/flow.mmd`，把上一步返回的精确 `output` 路径传给本 skill 的 `scripts/flowchart.py`（隔离任务模式下须通过 `input_paths` 显式声明 `flow.mmd` 和该 `output` 路径），生成插图并插到指定段落之后（中间临时 PNG 会自动清理）：
 
 ```sh
 "$PI_PYTHON" "<skill目录>/scripts/flowchart.py" "$PI_USER_TMP/flow.mmd" \

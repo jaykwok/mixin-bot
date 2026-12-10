@@ -41,9 +41,9 @@ describe("project system prompt", () => {
       const prompt = buildChatContext({ relayEnabled: false, isolatedTasks });
       for (const phrase of [
         "字面子串匹配", "不分词", "同义词、简称、英文名", "同一行全部命中", "先换说法", "仍没有才告诉用户资料里没有查到",
-        "把文件或目录的路径填进 materials_grep 的 paths", "不超过 3 个显式文件 paths",
+        "把文件或目录的路径填进 materials_grep 的 paths", "命中的未缓存二进制文档不超过 3 份且单文件不超过 32 MiB",
         `bash 里的 python、python3 就是解析环境的解释器（"$PI_PYTHON"）`,
-        "tool_search", "传 checked", "一步完成 checked 登记并发送", "send_file 的 deliverable 填登记名称发送",
+        "tool_search", "进入交付阶段只允许读取、tool_search、登记、发送。", "传 checked", "一步完成 checked 登记并发送", "send_file 的 deliverable 填登记名称发送",
         "由系统自动保存为未检查的草稿", "什么都没登记时交付自动保存的草稿，并告诉用户还没有检查过",
       ]) expect(prompt).toContain(phrase);
       for (const gone of ["语义", "snapshot", "不要直接运行 python", "document_environment", "PI_MATERIALS_INDEX"]) {

@@ -166,6 +166,39 @@ describe("请求失败回执", () => {
     expect(describeRequestFailure(undefined)).toContain("⚠️");
   });
 
+  test("无冒号 429 与 monthly allowance 归为套餐上限并干净提取重置时长", () => {
+    const raw = "429 You've reached your monthly Google AI Ultra allowance (resets in 12d 4h). Use a Gemini API key";
+    expect(extractHttpStatus(raw)).toBe(429);
+    expect(extractResetMoment(raw)).toBe("12d 4h 后");
+    const reply = describeRequestFailure(new Error(raw));
+    expect(reply).toContain("用量已达套餐上限");
+    expect(reply).toContain("\n额度将在 12d 4h 后 重置。\n");
+    expect(describeRequestFailure(new Error("allowance reached"))).toContain("用量已达套餐上限");
+    expect(extractHttpStatus("模型未返回回复：503 Service Unavailable")).toBe(503);
+    expect(extractHttpStatus("任务总时限：500 秒")).toBeUndefined();
+  });
+
+  test("configured 等派生词不误判为机器人模型配置问题", () => {
+    const reply = describeRequestFailure(new Error("No endpoint configured for this request"));
+    expect(reply).not.toContain("模型配置有问题");
+    expect(reply).toContain("原因还不清楚");
+  });
+
+  test("RequestStopped 不附加额度重置提示行", () => {
+    const reply = describeRequestFailure(new RequestStopped("任务已中止 (resets in 12d 4h)", "task_timeout"));
+    expect(reply).toContain("时间超过了上限");
+    expect(reply).not.toContain("额度将在");
+  });
+
+  test("改写上游 /login TUI 引导，不要求群成员执行 /login", () => {
+    const reply = describeRequestFailure(new Error("401: OAuth token expired. Run /login to sign in again."));
+    expect(reply).toContain("密钥无效");
+    expect(reply).not.toContain("/login");
+    expect(reply).toContain("控制台");
+    expect(describeRequestFailure(new Error("Please run `/login` to re-authenticate!"))).not.toContain("/login");
+    expect(describeRequestFailure(new Error("see https://example.com/login for status"))).toContain("https://example.com/login");
+  });
+
   test("原文压成一行并截断，不刷屏", () => {
     const reply = describeRequestFailure(new Error(`超长报文\n${"报文".repeat(400)}`));
     expect(reply).toContain("（已截断）");
@@ -194,6 +227,10 @@ describe("重置时刻识别", () => {
     );
     expect(extractResetMoment('resets at 2026-09-03T06:23:08Z"}}')).toBe("2026-09-03T06:23:08Z");
     expect(extractResetMoment("Your limit resets in 2 hours.")).toBe("2 hours 后");
+    expect(extractResetMoment("resets in 12d 4h). Use a Gemini API key")).toBe("12d 4h 后");
+    expect(extractResetMoment("resets in 12d 4h]. Next")).toBe("12d 4h 后");
+    expect(extractResetMoment("resets in 1.5 hours. Try later")).toBe("1.5 hours 后");
+    expect(extractResetMoment("resets at 2026-09-03T06:23:08.123Z). Next")).toBe("2026-09-03T06:23:08.123Z");
   });
 
   test("没写重置时刻就不编", () => {

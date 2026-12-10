@@ -58,10 +58,7 @@ export const MAX_CONTENT_LENGTH = 16 * 1024;
 export const MEMBER_IDLE_MS = 30_000;
 /** 后台维护（空间回收、记录过期、附件过期）的间隔。 */
 export const MAINTENANCE_INTERVAL_MS = 300_000;
-/**
- * “收到，正在处理”的间隔（BOT_ACKNOWLEDGE_IDLE_MINUTES，默认 30 分钟，0 关闭）：单聊里成员第一次提问或这么久没有对话时
- * 先回一句；群里从回过这句的那条提问算起，这段时间内群里任何人的提问都不再回。上限 1440 分钟与回执、请求记录的保留期一致。
- */
+/** 慢任务延迟提示开关（BOT_ACKNOWLEDGE_IDLE_MINUTES，保留原配置名；> 0 时处理超过 10 秒发进度提示，0 关闭）。 */
 export const ACKNOWLEDGE_IDLE_MS = integerEnv("BOT_ACKNOWLEDGE_IDLE_MINUTES") * 60_000;
 /** 已确认但尚未完成清理的 Pi 后台任务总数；超限时提示用户稍后重发。 */
 export const MAX_ACTIVE_REQUESTS = integerEnv("BOT_MAX_ACTIVE_REQUESTS");

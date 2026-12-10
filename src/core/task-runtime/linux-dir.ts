@@ -23,13 +23,13 @@ interface RemovalPolicy {
   beforeRemove(name: string, entries: Pick<Entries, "read">, identity: Identity): Promise<boolean>;
 }
 
-export interface Entries {
+interface Entries {
   read(name: string): Promise<string | undefined>;
   create(name: string): Promise<NewFile>;
   removeDirectories(policy: RemovalPolicy): Promise<DirectoryRemoval[]>;
 }
 
-export class HeldDirectory {
+class HeldDirectory {
   #users = 0;
   #idle: (() => void) | undefined;
   #released = false;

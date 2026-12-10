@@ -19,7 +19,7 @@ try {
     if (-not $bun -or -not $git) { throw '缺少 Bun 或 Git' }
     $bunVersion = [string](& $bun --version)
     if ($LASTEXITCODE -ne 0 -or $bunVersion.Trim() -notmatch '^\d+\.\d+\.\d+(?:-.*)?$') { throw 'bun --version 执行失败或版本无法识别' }
-    if ([Version]($bunVersion.Trim() -replace '-.*$', '') -lt [Version]'1.4.4') { throw '需要 Bun 1.4.4 或更高版本；升级尚未停止服务。' }
+    if ([Version]($bunVersion.Trim() -replace '-.*$', '') -lt [Version]'1.4.5') { throw '需要 Bun 1.4.5 或更高版本；升级尚未停止服务。' }
     $pending = Test-Path -LiteralPath (Join-Path $Project 'data\state\upgrade-transaction')
     $core = @('--no-env-file', 'run', (Join-Path $releaseRoot 'ops\core\cli.ts'), 'deployment', 'upgrade',
         '--project', $Project, '--original', $OriginalSha, '--target', $TargetSha, '--branch', $OriginalBranch, '--git-path', $git)

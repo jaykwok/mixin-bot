@@ -161,6 +161,7 @@ export class IdentityDirectory {
   #followUp: FollowUp | undefined;
   #retries = 0;
   #changing: Promise<void> = Promise.resolve();
+  #closed = false;
   #lastUnknownScan = -Infinity;
   /** 本次启动以来遍历读到的选定部门路径：正在应用的范围还不在部门树里时，显示范围用它。 */
   readonly #chosenPaths = new Map<string, string>();
@@ -346,10 +347,29 @@ export class IdentityDirectory {
    * 未知或已失效的成员身份：触发一次扫描（同一时间只跑一个；未知触发有冷却；未设置范围时不扫描）。返回是否新开始了扫描。
    */
   requestScan(client: DirectoryClient, signal: AbortSignal): boolean {
-    if (this.#requested === undefined || this.#running || this.#now() - this.#lastUnknownScan < this.#cooldown) return false;
+    if (this.#closed || signal.aborted || this.#requested === undefined || this.#running || this.#now() - this.#lastUnknownScan < this.#cooldown) return false;
     this.#lastUnknownScan = this.#now();
     this.#start("unknown", client, signal);
     return true;
+  }
+
+  /** 取消待执行的跟进定时器，中止并等待进行中的范围变更、单点解析与目录扫描结束（关库前调用）。 */
+  async drain(): Promise<void> {
+    this.#closed = true;
+    this.#cancelFollowUp();
+    for (;;) {
+      const beforeChanging = this.#changing;
+      const hadWork = this.#running !== undefined || this.#resolvingUnion.size > 0;
+      const pending: Promise<unknown>[] = [
+        beforeChanging,
+        ...this.#resolvingUnion.values(),
+        ...(this.#running ? [this.#running.done] : []),
+      ];
+      this.#running?.controller.abort();
+      await Promise.allSettled(pending);
+      this.#cancelFollowUp();
+      if (!hadWork && this.#changing === beforeChanging && this.#running === undefined && this.#resolvingUnion.size === 0) break;
+    }
   }
 
   /**
@@ -367,7 +387,7 @@ export class IdentityDirectory {
       const requested = this.#requested;
       if (requested && sameScope(scope, requested)) {
         if (this.settled) return "unchanged";
-        if (!this.#running) this.#start(this.#effective && !sameScope(this.#effective.scope, scope) ? "scope" : "initial", client, signal);
+        if (!this.#running && !this.#closed && !signal.aborted) this.#start(this.#effective && !sameScope(this.#effective.scope, scope) ? "scope" : "initial", client, signal);
         return "started";
       }
       await persist(scope);
@@ -382,7 +402,7 @@ export class IdentityDirectory {
       }
       if (requested && this.settled) return "cancelled";
       // 中止与这里之间，未知成员触发的扫描已按新范围开始时，scan 交回那一次。
-      if (!signal.aborted) this.#start(!requested && !this.#effective ? "initial" : "scope", client, signal);
+      if (!this.#closed && !signal.aborted) this.#start(!requested && !this.#effective ? "initial" : "scope", client, signal);
       return "started";
     } finally { turn.resolve(); }
   }
@@ -729,9 +749,10 @@ export class IdentityDirectory {
 
   #schedule(kind: FollowUp["kind"], delay: number, client: DirectoryClient, signal: AbortSignal): void {
     this.#cancelFollowUp();
+    if (this.#closed || signal.aborted) return;
     const timer = setTimeout(() => {
       this.#followUp = undefined;
-      if (!signal.aborted) this.#start(kind, client, signal);
+      if (!this.#closed && !signal.aborted) this.#start(kind, client, signal);
     }, delay);
     timer.unref();
     this.#followUp = { kind, at: this.#now() + delay, timer };

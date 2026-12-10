@@ -133,8 +133,8 @@ doctor() {
     local runtime cstate='' rollback='' health=0 local_status=0 models=missing format=lines output status=0 line
     [ "$JSON_OUTPUT" != 1 ] || format=json
     if ! runtime="$(ops_bun_present)"; then
-        doctor_unavailable "宿主机 Bun" "没有可用的 Bun 1.4.4 或更高版本，未体检" \
-            "安装 Bun 1.4.4 或更高版本（https://bun.sh/docs/installation）后重试；部署时会自动准备固定版本。"
+        doctor_unavailable "宿主机 Bun" "没有可用的 Bun 1.4.5 或更高版本，未体检" \
+            "安装 Bun 1.4.5 或更高版本（https://bun.sh/docs/installation）后重试；部署时会自动准备固定版本。"
         return 1
     fi
     if has_container; then cstate="$(docker container inspect --format '{{.State.Status}}' "$CONTAINER" 2>/dev/null || echo '?')"; fi
@@ -233,11 +233,12 @@ relay_admin() {
 }
 
 # 配置向导（模型、应用机器人凭据、外链）在服务继续运行时填写：在机器人容器的镜像（按 ID）中以服务身份运行，有网络（核对凭据、
-# 列出模型），只读挂载 data/ 作为基准，回答写进私有暂存目录（含凭据，退出时删除）。确认后交给共用核心，与网页配置相同：停机前
+# 列出模型），只读挂载 data/ 作为基准（configure.ts 另将 data/runtime/pi 读写挂载，以便内置服务商凭据立即写入 auth.json），
+# 回答写进私有暂存目录（含凭据，退出时删除）。确认后交给共用核心，与网页配置相同：停机前
 # 预检，停机、写入，按原运行状态启动并核对就绪，失败时恢复原配置。取消时向导不写暂存，配置和服务保持原状。
 # 用法：configure_with_wizard <说明> <ops/config 下的向导> <配置类型 models|app|relay>
 configure_with_wizard() (
-    local label="$1" wizard="$2" kind="$3" image='' user='' stage='' status=0
+    local label="$1" wizard="$2" kind="$3" image='' user='' stage='' status=0 extra_mounts=()
     command -v docker >/dev/null 2>&1 || { ER "找不到 docker"; return 1; }
     [ -t 0 ] && [ -t 1 ] || { ER "${label}需要在终端里运行向导；配置和服务保持原状"; return 1; }
     if [ -e "$STATE_DIR/deploy-transaction" ]; then
@@ -245,12 +246,26 @@ configure_with_wizard() (
     fi
     image="$(docker container inspect --format '{{.Image}}' "$CONTAINER" 2>/dev/null)" || { ER "机器人容器不存在，请先部署"; return 1; }
     user="$(service_container_user)" || return 1
+    if [ "$wizard" = "configure.ts" ]; then
+        local dir pi_dir="$PROJECT_DIR/data/runtime/pi"
+        for dir in "$PROJECT_DIR/data" "$PROJECT_DIR/data/runtime" "$pi_dir"; do
+            if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then
+                ER "凭据目录不能是链接或文件：$dir"; return 1
+            fi
+            if [ ! -e "$dir" ]; then
+                if [ "$dir" = "$pi_dir" ]; then (umask 077 && mkdir -- "$dir") || { ER "无法创建凭据目录：$dir"; return 1; }
+                else mkdir -- "$dir" || { ER "无法创建凭据目录：$dir"; return 1; }; fi
+                if [ "$(id -u)" = 0 ]; then chown -h -- "$user" "$dir" || return 1; fi
+            fi
+        done
+        extra_mounts=(-v "$pi_dir:/app/data/runtime/pi:rw")
+    fi
     mkdir -p -- "$PROJECT_DIR/tmp" && stage="$(mktemp -d "$PROJECT_DIR/tmp/configure-stage-XXXXXXXX")" || { ER "无法创建配置暂存目录"; return 1; }
     trap 'rm -rf -- "$stage"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     if [ "$(id -u)" = 0 ]; then chown -- "$user" "$stage" || return 1; fi
-    docker run --rm -it --user "$user" -w /app -e HOME=/tmp -v "$PROJECT_DIR/data:/app/data:ro" -v "$stage:/preview" \
+    docker run --rm -it --user "$user" -w /app -e HOME=/tmp -v "$PROJECT_DIR/data:/app/data:ro" ${extra_mounts[@]+"${extra_mounts[@]}"} -v "$stage:/preview" \
         "$image" bun run "ops/config/$wizard" --stage /preview || status=$?
     if [ ! -s "$stage/configuration-$kind.json" ]; then
         if [ "$status" = 0 ] || [ "$status" = 2 ]; then WA "${label}已取消；配置和服务保持原状"; return 0; fi

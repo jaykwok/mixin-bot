@@ -310,15 +310,18 @@ export function conversationRoutes({ bot, audit, views, takeover, now = Date.now
           }
           const { items: loaded, truncated } = await readMembers(at(view), 0, MAX_VIEW_MEMBERS, signal);
           view.truncated = truncated;
-          const read = await readActivity(at(view), loaded.map(member => member.conversationId), signal);
+          const [read, looked, titles] = await Promise.all([
+            readActivity(at(view), loaded.map(member => member.conversationId), signal),
+            mode !== "anonymous" ? lookupNames(bot, loaded.map(member => member.phone), signal) : Promise.resolve(null),
+            groupTitles(bot, signal),
+          ]);
           observedAt = read.observedAt ?? observedAt;
-          if (mode !== "anonymous") {
-            const looked = await lookupNames(bot, loaded.map(member => member.phone), signal);
+          if (looked) {
             view.names = looked.names;
             names = looked.status;
           }
           addMembers(view, loaded, read.activity);
-          view.title = (await groupTitles(bot, signal)).space(space);
+          view.title = titles.space(space);
           if (mode === "full") audit.write({ action: "identity-full", session: session.label, scope: space, mode });
           audit.write({ action: "view-open", session: session.label, scope: space, mode, rows: loaded.length });
         } catch (error) {

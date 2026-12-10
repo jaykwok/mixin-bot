@@ -9,7 +9,7 @@ export function operatorAttachment(kind: unknown, file: unknown): OperatorAttach
   if (kind !== "image" && kind !== "file") fail("请选择发送图片或文件");
   if (!(file instanceof File) || !file.size || file.size > NATIVE_FILE_MAX_BYTES) fail("请选择非空文件，单个附件不能超过 30 MB");
   const attachment = file as File;
-  if (!attachment.name || attachment.name.length > 240 || /[\\/\x00-\x1f\x7f]/.test(attachment.name)) fail("附件文件名无效");
+  if (!attachment.name || attachment.name === "." || attachment.name === ".." || Buffer.byteLength(attachment.name, "utf8") > 240 || /[\\/\x00-\x1f\x7f]/.test(attachment.name)) fail("附件文件名无效");
   return { kind: kind as OperatorAttachment["kind"], file: attachment };
 }
 

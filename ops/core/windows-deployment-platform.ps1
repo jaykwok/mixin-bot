@@ -172,12 +172,13 @@ try {
                     elseif ($task) { Unregister-ScheduledTask -TaskName 'mixin-bot' -Confirm:$false -ErrorAction Stop }
                 }
                 'prepare-directories' {
-                    foreach ($relative in @('data\config','data\state','data\runtime','logs')) {
+                    foreach ($relative in @('data\config','data\state','data\runtime','data\runtime\pi','logs')) {
                         Assert-SnapshotParent (Join-Path $project $relative) $project
                         New-Item -ItemType Directory -Force -Path (Join-Path $project $relative) | Out-Null
                     }
                     Protect-ProjectSecretPath (Join-Path $project 'data\config')
                     Protect-ProjectSecretPath (Join-Path $project 'data\state')
+                    Protect-ProjectSecretPath (Join-Path $project 'data\runtime\pi')
                 }
                 'install-task' {
                     $launcher = Join-Path $project 'data\runtime\bot-launcher.ps1'

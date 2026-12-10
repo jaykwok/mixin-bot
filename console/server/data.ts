@@ -8,6 +8,7 @@ import { directoryStatus, readScopePaths } from "../../ops/tools/directory-admin
 import { healthProgram, type ProgramVersion } from "../../ops/tools/version-info.ts";
 import { scanTmp, type UserTmp } from "../../src/lib/tmp-scan.ts";
 import { LOG_FILE, PROJECT_DIR } from "../../ops/core/platform.ts";
+import { readAuthSummary } from "../../ops/config/configuration-form.ts";
 import { readRuntimeSettings } from "../../ops/config/runtime-draft.ts";
 import { validateRelayConfig } from "../../src/integrations/relay-s3.ts";
 import { readAuxiliaryConfig } from "../../src/core/auxiliary-config.ts";
@@ -156,7 +157,8 @@ export async function loadRelaySummary(project = PROJECT_DIR, signal?: AbortSign
  * 模型页展示的当前模型：只读 Pi 设置里的选择，完整校验（目录、凭证）由体检和启动负责。
  * 推理级别与服务相同：先取该模型的单独设置，再取全局默认；超出模型能力时由服务启动时下调。
  */
-export interface ModelSummary { provider: string; model: string; thinking: { level: string; source: "model" | "default" } | null; modelLimits?: { contextWindow?: number; maxTokens?: number } }
+export interface ModelSummary { provider: string; model: string; thinking: { level: string; source: "model" | "default" } | null;
+  authSource?: "oauth" | "api_key" | "models_json"; modelLimits?: { contextWindow?: number; maxTokens?: number } }
 
 export async function loadModelSummary(project = PROJECT_DIR, signal?: AbortSignal): Promise<ModelSummary | null> {
   let raw: string;
@@ -180,15 +182,19 @@ export async function loadModelSummary(project = PROJECT_DIR, signal?: AbortSign
   const source = await readFile(join(project, "data/config/models.json"), { encoding: "utf8", signal }).catch(error => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "{}"; throw error;
   });
-  let modelsDoc: { providers?: Record<string, { models?: { id?: unknown }[]; modelOverrides?: Record<string, Record<string, unknown>> }> } | null;
+  let modelsDoc: { providers?: Record<string, { apiKey?: unknown; models?: { id?: unknown }[]; modelOverrides?: Record<string, Record<string, unknown>> }> } | null;
   try { modelsDoc = JSON.parse(source.replace(/^\uFEFF/, "")); }
   catch { throw new Error("data/config/models.json 不是有效 JSON，请重新运行模型配置"); }
+  signal?.throwIfAborted();
+  const authSummary = readAuthSummary(project);
+  let authSource: ModelSummary["authSource"] = Object.hasOwn(authSummary, provider) ? authSummary[provider] : undefined;
   const providers = modelsDoc?.providers;
   const configured = providers && typeof providers === "object" ? providers[provider] : undefined;
+  if (!authSource && configured?.apiKey !== undefined) authSource = "models_json";
   const custom = Array.isArray(configured?.models) ? configured.models.find((entry: { id?: unknown }) => entry?.id === model) : undefined;
   const limits = custom ?? configured?.modelOverrides?.[model] ?? {};
   const modelLimits = Object.fromEntries(Object.entries(limits).filter(([key, amount]) => ["contextWindow", "maxTokens"].includes(key) && typeof amount === "number" && Number.isSafeInteger(amount) && amount > 0));
-  return { provider, model, thinking, ...(Object.keys(modelLimits).length ? { modelLimits } : {}) };
+  return { provider, model, thinking, ...(authSource ? { authSource } : {}), ...(Object.keys(modelLimits).length ? { modelLimits } : {}) };
 }
 
 /** 辅助模型只读状态：引用的分类 / 识图模型与并发预算；文件格式错误原样报出。 */

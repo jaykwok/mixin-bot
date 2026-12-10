@@ -246,7 +246,7 @@ export function ConversationsPage() {
           <select class="select space-select" aria-label="切换会话空间" value={open.space.space} disabled={opening !== null}
             onChange={event => {
               const next = spaces?.spaces.find(item => item.space === (event.target as HTMLSelectElement).value);
-              if (next) { setSearching(false); void openSpace(next); }
+              if (next) { setSearching(false); void openSpace(next, open.view.mode === "anonymous" ? "anonymous" : "default"); }
             }}>
             {(spaces?.spaces ?? [open.space]).map(space => (
               <option key={space.space} value={space.space} disabled={space.state !== "ready"}>
@@ -263,8 +263,9 @@ export function ConversationsPage() {
             <Icon name="search" />搜索
           </button>
           <button type="button" class="btn" onClick={() => setExporting(true)}><Icon name="download" />导出</button>
-          <TaskAction operation="history-clear" params={{ space: open.space.space }} danger>清空此空间</TaskAction>
           {member && <TaskAction operation="history-compact" params={{ view: open.view.id, member }}>压缩当前成员</TaskAction>}
+          <span class="actions-sep" aria-hidden="true" />
+          <span class="subtle-danger"><TaskAction operation="history-clear" params={{ space: open.space.space }} danger>清空此空间</TaskAction></span>
         </div>
       </div>
 
@@ -479,6 +480,7 @@ function TakeoverBar({ view, member, onProblem, onDone, onClose }: { view: strin
     setAttachment({ file, kind }); setNote(null);
   };
   const length = [...text.trim()].length;
+  const canSend = busy === null && (length > 0 || !!attachment) && length <= TAKEOVER_TEXT_MAX;
   const run = async (action: "stop" | "say") => {
     if (sending.current) return; sending.current = true;
     setBusy(action);
@@ -508,7 +510,13 @@ function TakeoverBar({ view, member, onProblem, onDone, onClose }: { view: strin
         <button type="button" class="btn ghost icon-btn" aria-label="收起接管" disabled={busy !== null} onClick={onClose}><Icon name="x" size={14} /></button>
       </div>
       <textarea value={text} rows={3} maxLength={TAKEOVER_TEXT_MAX * 2} disabled={busy !== null} placeholder="输入要发给成员的话，成员看到的是机器人发来的消息"
-        aria-label="发给成员的内容" onInput={event => setText((event.target as HTMLTextAreaElement).value)} />
+        aria-label="发给成员的内容" onInput={event => setText((event.target as HTMLTextAreaElement).value)}
+        onKeyDown={event => {
+          if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.isComposing && canSend) {
+            event.preventDefault();
+            void run("say");
+          }
+        }} />
       <input ref={imageInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" hidden aria-label="选择要发送的图片" disabled={busy !== null}
         onChange={event => { choose(event.currentTarget.files?.[0], "image"); event.currentTarget.value = ""; }} />
       <input ref={fileInput} type="file" hidden aria-label="选择要发送的文件" disabled={busy !== null}
@@ -524,7 +532,7 @@ function TakeoverBar({ view, member, onProblem, onDone, onClose }: { view: strin
         <button type="button" class="btn small-btn" disabled={busy !== null} onClick={() => fileInput.current?.click()}>添加文件</button>
         <button type="button" class="btn small-btn" disabled={busy !== null} onClick={() => void run("stop")}>
           {busy === "stop" ? <><Icon name="loader" size={14} class="spin" />正在停止…</> : <><Icon name="square" size={14} />只停止机器人</>}</button>
-        <button type="button" class="btn primary small-btn" disabled={busy !== null || length === 0 && !attachment || length > TAKEOVER_TEXT_MAX} onClick={() => void run("say")}>
+        <button type="button" class="btn primary small-btn" disabled={!canSend} onClick={() => void run("say")}>
           {busy === "say" ? <><Icon name="loader" size={14} class="spin" />正在发送…</> : <><Icon name="send" size={14} />停止机器人并发送</>}</button>
       </div>
       {note && <p class={`takeover-note ${note.tone === "danger" ? "danger-text" : note.tone === "warn" ? "warn-text" : "ok-text"}`} role="status">{note.text}</p>}
@@ -731,7 +739,7 @@ function EntryRow({ entry, identity, target, onFull }: { entry: EntryView; ident
     return (
       <div class={`divider compaction${mark}`} data-entry={entry.id}>
         <details>
-          <summary><Icon name="layers" size={13} />压缩摘要：此后模型上下文从 #{entry.head} 起保留，更早的记录仍在下方历史中<When entry={entry} /></summary>
+          <summary><Icon name="layers" size={13} />压缩摘要：此后模型上下文从 #{entry.head} 起保留，更早的记录仍在上方历史中<When entry={entry} /></summary>
           <div class="compaction-body"><Parts entry={entry} markdown onFull={onFull} /></div>
         </details>
       </div>
@@ -1013,12 +1021,15 @@ function SearchPanel({ view, member, byKey, onOpen, onProblem, onClose }: {
     if (!value || chosen.error) return;
     void search({ text: value, member: scope === "member" && member ? member.identity.key : null, filters: chosen.filters }, null, true);
   };
-  // Results describe the search as it was run: changing the filters or where to search, once there are results, searches again.
+  // Results describe the search as it was run: changing the filters, scope or scoped member refreshes (or clears) stale results.
   const filterKey = JSON.stringify(chosen.filters);
+  const memberKey = scope === "member" ? (member?.identity.key ?? null) : null;
   useEffect(() => {
+    if (!query) return;
     const value = text.trim();
-    if (query && value && !chosen.error) void search({ text: value, member: scope === "member" && member ? member.identity.key : null, filters: chosen.filters }, null, true);
-  }, [filterKey, scope]);
+    if (value && !chosen.error) void search({ text: value, member: memberKey, filters: chosen.filters }, null, true);
+    else if (query.member !== memberKey) { run.current++; setQuery(null); setHits([]); setScanned(0); setNext(null); setTerms([]); setError(null); setBusy(false); }
+  }, [filterKey, scope, memberKey]);
 
   return (
     <aside class="pane search-pane" aria-label="搜索">

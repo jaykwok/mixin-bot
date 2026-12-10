@@ -8,7 +8,8 @@ import { dayKey } from "../../src/agent/stats-ledger.ts";
 
 type AuditAction = "view-open" | "identity-full" | "conversation-open" | "conversation-stop" | "conversation-say" | "search"
   | "export-request" | "export-sent" | "export-interrupted" | "export-failed" | "log-view" | "log-export" | "plan" | "task-submit" | "task-history-clear" | "directory-apply"
-  | "push-settings" | "push-view" | "push-remind" | "push-cc" | "push-delete" | "push-group" | "setup-dependencies" | "setup-directory-save" | "materials-exclusions";
+  | "push-settings" | "push-view" | "push-remind" | "push-cc" | "push-delete" | "push-group" | "setup-dependencies" | "setup-directory-save" | "materials-exclusions"
+  | "provider-auth-save" | "provider-auth-logout";
 
 export interface AuditRecord {
   action: AuditAction;

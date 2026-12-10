@@ -6,12 +6,12 @@ ops_bun_usable() {
     [ -f "$1" ] && [ -x "$1" ] || return 1
     version="$("$1" --version 2>/dev/null)" || return 1
     [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
-    (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && (BASH_REMATCH[2] > 4 || (BASH_REMATCH[2] == 4 && BASH_REMATCH[3] >= 4))) ))
+    (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && (BASH_REMATCH[2] > 4 || (BASH_REMATCH[2] == 4 && BASH_REMATCH[3] >= 5))) ))
 }
 
 ops_bun_asset() {
     local arch libc
-    [ "$(uname -s)" = Linux ] || { echo '当前平台需要先安装 Bun 1.4.4 或更高版本' >&2; return 1; }
+    [ "$(uname -s)" = Linux ] || { echo '当前平台需要先安装 Bun 1.4.5 或更高版本' >&2; return 1; }
     arch="$(uname -m)"; libc="$(ldd --version 2>&1 || true)"
     # The host core loads glibc (libc.so.6) for process supervision and its locks.
     case "$libc" in
@@ -20,8 +20,8 @@ ops_bun_asset() {
         *) echo '无法确定宿主 libc，未下载运行时' >&2; return 1 ;;
     esac
     case "$arch" in
-        x86_64) printf '%s\n' 'bun-linux-x64-baseline e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76' ;;
-        aarch64) printf '%s\n' 'bun-linux-aarch64 baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e' ;;
+        x86_64) printf '%s\n' 'bun-linux-x64-baseline dcb23a18a1c2fff12d57bcef696dbbb42eb67fde29f43816ecb595459a24c463' ;;
+        aarch64) printf '%s\n' 'bun-linux-aarch64 18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84' ;;
         *) echo "不支持的 Linux 架构：$arch" >&2; return 1 ;;
     esac
 }
@@ -65,7 +65,7 @@ ops_bun() (
     umask 077
     exec 8> "$parent/install.lock" || exit 1
     flock -w 30 8 || { echo '另一个进程正在准备 Bun，请稍后重试' >&2; exit 1; }
-    final="$parent/1.4.4-$asset"
+    final="$parent/1.4.5-$asset"
     if [ -e "$final" ] || [ -L "$final" ]; then
         ops_bun_cache_valid "$final" "$asset $sha" || { echo '已保存 Bun 运行时的身份或摘要不符，现场已保留' >&2; exit 1; }
         printf '%s\n' "$final/bun"; exit 0
@@ -73,14 +73,14 @@ ops_bun() (
     temporary="$(mktemp -d "$parent/.bun-stage.XXXXXXXX")" || exit 1
     # Only this invocation's exact files; older stages remain for explicit inspection.
     trap 'if [ -n "$temporary" ]; then rm -f -- "$temporary/archive.zip" "$temporary/bun" "$temporary/bun.sha256" "$temporary/source"; rmdir -- "$temporary" || true; fi' EXIT
-    echo '宿主机没有可用 Bun；首次下载固定版本 1.4.4，并验证发布摘要。' >&2
+    echo '宿主机没有可用 Bun；首次下载固定版本 1.4.5，并验证发布摘要。' >&2
     curl --fail --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 300 --retry 2 \
-        --output "$temporary/archive.zip" "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/$asset.zip" >&2 || exit 1
+        --output "$temporary/archive.zip" "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/$asset.zip" >&2 || exit 1
     sum="$(sha256sum -- "$temporary/archive.zip")" || exit 1
     [ "${sum%% *}" = "$sha" ] || { echo 'Bun 发布文件摘要不符，未解包或执行' >&2; exit 1; }
     unzip -p "$temporary/archive.zip" "$asset/bun" > "$temporary/bun" || exit 1
     chmod 700 "$temporary/bun" || exit 1
-    [ "$("$temporary/bun" --version)" = 1.4.4 ] || { echo 'Bun 版本不符，未安装' >&2; exit 1; }
+    [ "$("$temporary/bun" --version)" = 1.4.5 ] || { echo 'Bun 版本不符，未安装' >&2; exit 1; }
     sum="$(sha256sum -- "$temporary/bun")" || exit 1
     printf '%s\n' "${sum%% *}" > "$temporary/bun.sha256" || exit 1
     printf '%s\n' "$asset $sha" > "$temporary/source" || exit 1
@@ -102,7 +102,7 @@ ops_bun_present() (
     if [ -n "$candidate" ] && ops_bun_usable "$candidate"; then printf '%s\n' "$candidate"; exit 0; fi
     choice="$(ops_bun_asset 2>/dev/null)" || exit 1
     read -r asset sha <<< "$choice" || exit 1
-    final="$PROJECT_DIR/.console/bun/1.4.4-$asset"
+    final="$PROJECT_DIR/.console/bun/1.4.5-$asset"
     [ -d "$final" ] && [ ! -L "$final" ] && ops_bun_cache_valid "$final" "$asset $sha" 2>/dev/null || exit 1
     printf '%s\n' "$final/bun"
 )

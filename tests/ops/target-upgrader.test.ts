@@ -155,7 +155,7 @@ esac
 // here only the hand-off is under test, so success just leaves what the entry scripts look at afterwards.
 const coreStub = `#!/usr/bin/env bash
 set -u
-[ "\${1:-}" != --version ] || { echo 1.4.4; exit 0; }
+[ "\${1:-}" != --version ] || { echo 1.4.5; exit 0; }
 # The health check after an upgrade runs on the host's Bun as well: the real core, on this fixture's project.
 case "\${2:-}" in */ops/core/doctor.ts) shift 2; exec "$FIXTURE_BUN" --no-env-file "$FIXTURE_DOCTOR" "$@" ;; esac
 mock="$FIXTURE_MOCK" work="$FIXTURE_WORK" pointer="$FIXTURE_WORK/data/state/deploy-transaction" entry="$2" args=("$@")

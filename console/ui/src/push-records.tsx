@@ -126,11 +126,11 @@ function answerOf(push: PushDetailResponse["push"], recipient: PushRecipientView
 function PushDetailCard({ id, onChanged, onDeleted }: { id: string; onChanged: () => void; onDeleted: () => void }) {
   const [detail, setDetail] = useState<PushDetailResponse | null>(null), [filter, setFilter] = useState<Filter>("all");
   const [chosen, setChosen] = useState<Set<string>>(new Set()), [error, setError] = useState(""), [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false), [deleting, setDeleting] = useState(false);
+  const [busy, setBusy] = useState(false), [deleting, setDeleting] = useState(false), [confirmRemind, setConfirmRemind] = useState<"all" | "chosen" | null>(null);
   const [cc, setCc] = useState<{ key?: string; name: string; phone: string }[] | null>(null), [ccPhone, setCcPhone] = useState(""), [ccName, setCcName] = useState("");
   const box = useRef<HTMLDivElement>(null);
   const run = async (work: () => Promise<void>) => { setBusy(true); setError(""); setNotice(""); try { await work(); } catch (error) { setError(message(error)); } finally { setBusy(false); } };
-  const reload = () => run(async () => { setDetail(await api<PushDetailResponse>("/api/push/detail", { method: "POST", body: { id }, intent: true, timeoutMs: 30_000 })); setChosen(new Set()); });
+  const reload = () => run(async () => { setDetail(await api<PushDetailResponse>("/api/push/detail", { method: "POST", body: { id }, intent: true, timeoutMs: 30_000 })); setChosen(new Set()); setConfirmRemind(null); });
   useEffect(() => { void reload(); }, [id]);
   // The detail opens under the list: bring it into view.
   useEffect(() => { box.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" }); }, [detail !== null]);
@@ -144,6 +144,7 @@ function PushDetailCard({ id, onChanged, onDeleted }: { id: string; onChanged: (
   const canDelete = push.state === "cancelled" || push.state === "expired" || (push.state === "closed" && push.summaryState !== "pending");
   const canCc = push.state === "preview" || live(push.state) || (push.state === "closed" && push.summaryState === "pending");
   const remind = (people?: string[]) => run(async () => {
+    setConfirmRemind(null);
     const result = await api<{ resent?: number; followUp?: string }>("/api/push/remind", { method: "POST", body: { view, id, ...(people ? { people } : {}) }, intent: true, timeoutMs: 30_000 });
     setNotice(result.followUp ? `已把补推送预览发给推送人（推送编号 ${result.followUp}），推送人点「确认推送」后才发出。`
       : result.resent ? `已重新发出 ${result.resent} 张卡片。` : "没有需要补推送的对象（已答复的和还在发送中的卡片不重发）。");
@@ -164,10 +165,16 @@ function PushDetailCard({ id, onChanged, onDeleted }: { id: string; onChanged: (
   const addCc = () => {
     const phone = ccPhone.replace(/[\s-]/g, "");
     if (!/^\+?\d{5,20}$/.test(phone)) { setError("请输入抄送人的完整手机号"); return; }
+    if (cc?.some(person => person.phone === phone)) { setError("这个手机号已在抄送名单里"); return; }
     setError(""); setCc(previous => [...previous ?? [], { phone, name: ccName.trim() }]); setCcPhone(""); setCcName("");
   };
   const remove = () => run(async () => { await api("/api/push/delete", { method: "POST", body: { id }, intent: true, timeoutMs: 30_000 }); onDeleted(); });
-  const toggle = (key: string) => setChosen(previous => { const next = new Set(previous); if (next.has(key)) next.delete(key); else next.add(key); return next; });
+  const toggle = (key: string) => setChosen(previous => {
+    const next = new Set(previous);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    if (!next.size) setConfirmRemind(current => current === "chosen" ? null : current);
+    return next;
+  });
   const selectable = (recipient: PushRecipientView) => !recipient.answered && recipient.sendState !== "pending" && recipient.sendState !== "sending";
   return <div ref={box} class="push-detail">
     <Section title={<span class="push-detail-head">{push.subject}<span class="muted mono">{push.id}</span>{stateChip(push)}</span>}
@@ -209,13 +216,22 @@ function PushDetailCard({ id, onChanged, onDeleted }: { id: string; onChanged: (
       <div class="row push-actions">
         <Segmented label="接收人筛选" options={FILTERS} value={filter} onChange={setFilter} size="small" />
         <span class="row-text" />
-        {canRemind && <button class="btn small-btn" disabled={busy} onClick={() => void remind()}>{`给没有答复的 ${reach(waiting.length, waitingGroups)}${push.state === "closed" ? "补推送" : "重发卡片"}`}</button>}
-        {canRemind && chosen.size > 0 && <button class="btn small-btn" disabled={busy} onClick={() => void remind([...chosen])}>只给选中的 {reach(chosen.size, chosenGroups)}</button>}
+        {canRemind && confirmRemind === "all" && <>
+          <button class="btn primary small-btn" disabled={busy} onClick={() => void remind()}>{push.state === "closed" ? "确认补推送" : "确认重发卡片"}</button>
+          <button class="btn ghost small-btn" disabled={busy} onClick={() => setConfirmRemind(null)}>取消</button>
+        </>}
+        {canRemind && confirmRemind === null && <button class="btn small-btn" disabled={busy} onClick={() => { setDeleting(false); setConfirmRemind("all"); }}>{`给没有答复的 ${reach(waiting.length, waitingGroups)}${push.state === "closed" ? "补推送" : "重发卡片"}`}</button>}
+        {canRemind && chosen.size > 0 && confirmRemind === "chosen" && <>
+          <button class="btn primary small-btn" disabled={busy} onClick={() => void remind([...chosen])}>{push.state === "closed" ? "确认补推送选中" : "确认重发选中"}</button>
+          <button class="btn ghost small-btn" disabled={busy} onClick={() => setConfirmRemind(null)}>取消</button>
+        </>}
+        {canRemind && chosen.size > 0 && confirmRemind === null && <button class="btn small-btn" disabled={busy} onClick={() => { setDeleting(false); setConfirmRemind("chosen"); }}>只给选中的 {reach(chosen.size, chosenGroups)}</button>}
         {push.state !== "preview" && push.state !== "cancelled" && push.state !== "expired" && <button class="btn small-btn" disabled={busy} onClick={() => void pack()}><Icon name="download" size={13} />下载汇总包</button>}
         {canDelete && (deleting
           ? <><button class="btn danger small-btn" disabled={busy} onClick={() => void remove()}>确认删除</button><button class="btn ghost small-btn" disabled={busy} onClick={() => setDeleting(false)}>不删除</button></>
-          : <button class="btn destructive small-btn" disabled={busy} onClick={() => setDeleting(true)}>删除推送</button>)}
+          : <button class="btn destructive small-btn" disabled={busy} onClick={() => { setConfirmRemind(null); setDeleting(true); }}>删除推送</button>)}
       </div>
+      {confirmRemind && <div class="group-note" role="status">{push.state === "closed" ? "将把补推送预览发给推送人，确认后才发出。" : `将向${confirmRemind === "all" ? `未答复的 ${reach(waiting.length, waitingGroups)}` : `选中的 ${reach(chosen.size, chosenGroups)}`}重新发送推送卡片。`}</div>}
       {push.state === "closed" && push.followUp && <div class="group-note">这条推送已经准备过补推送（推送编号 {push.followUp}）；补推送取消或失效后才能再补。</div>}
       {deleting && <div class="group-note form-error" role="alert">删除后推送记录、接收情况和回复都从机器人里删掉，接收人的卡片不再更新；会话里的推送备注保留。</div>}
       <div class="table-wrap"><table class="data-table push-recipients"><thead><tr><th />

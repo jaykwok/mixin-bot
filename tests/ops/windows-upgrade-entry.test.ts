@@ -22,7 +22,7 @@ function Register-ScheduledTask { throw 'terminal adapter changed the scheduler'
 function Get-SavedWorkspaceRoot { $env:FIXTURE_WORKSPACE }
 function fixture-bun {
     $global:LASTEXITCODE = 0
-    if ($args -contains '--version') { if ($env:FIXTURE_MODE -ceq 'old-bun') { '1.4.3' } else { '1.4.4' }; return }
+    if ($args -contains '--version') { if ($env:FIXTURE_MODE -ceq 'old-bun') { '1.4.4' } else { '1.4.5' }; return }
     if ($args[3] -cne 'preview' -or $args[2] -ne (Join-Path $env:FIXTURE_RELEASE 'ops\\tools\\data-current.ts')) { throw ('unexpected Bun call: ' + ($args -join ' ')) }
     $plan = $args[[Array]::IndexOf($args, '--plan') + 1]
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($plan)) | Out-Null; [IO.File]::WriteAllText($plan, '{}')

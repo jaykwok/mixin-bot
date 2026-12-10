@@ -14,7 +14,8 @@ const VENDORED: Record<string, string> = {
   "preact/jsx-dev-runtime": "jsx-runtime.mjs",
 };
 
-interface Asset { path: string; type: string; body: Uint8Array }
+interface Asset { path: string; type: string; body: Uint8Array; gzip?: Uint8Array }
+const asset = (path: string, type: string, body: Uint8Array<ArrayBuffer>): Asset => ({ path, type, body, gzip: Bun.gzipSync(body) });
 
 /** Every byte the browser can load, built once and served from memory: later code changes on disk do not leak in. */
 export interface Bundle { index: Asset; assets: Map<string, Asset> }
@@ -66,10 +67,10 @@ export async function buildBundle(root = UI_DIR): Promise<Bundle> {
   for (const output of result.outputs) {
     const body = new Uint8Array(await output.arrayBuffer());
     if (output.path.endsWith(".js")) {
-      script = { path: `/assets/app.${hash(body)}.js`, type: "text/javascript; charset=utf-8", body };
+      script = asset(`/assets/app.${hash(body)}.js`, "text/javascript; charset=utf-8", body);
       assets.set(script.path, script);
     } else if (output.path.endsWith(".css")) {
-      style = { path: `/assets/app.${hash(body)}.css`, type: "text/css; charset=utf-8", body };
+      style = asset(`/assets/app.${hash(body)}.css`, "text/css; charset=utf-8", body);
       assets.set(style.path, style);
     } else {
       throw new Error(`控制台页面构建产生了未预期的文件：${output.path}`);
@@ -78,7 +79,7 @@ export async function buildBundle(root = UI_DIR): Promise<Bundle> {
   if (!script || !style) throw new Error("控制台页面构建缺少脚本或样式");
 
   const iconBody = new Uint8Array(await Bun.file(join(root, "icon.svg")).arrayBuffer());
-  const icon: Asset = { path: `/assets/icon.${hash(iconBody)}.svg`, type: "image/svg+xml", body: iconBody };
+  const icon = asset(`/assets/icon.${hash(iconBody)}.svg`, "image/svg+xml", iconBody);
   assets.set(icon.path, icon);
 
   // Only static markup: no inline script or style, so the CSP can stay at 'self'.

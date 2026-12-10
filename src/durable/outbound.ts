@@ -64,10 +64,19 @@ function reserve(reply: ReplyContext): SegmentSize | undefined {
   return reply.kind === "group" ? measure(summaryLine(reply)) : undefined;
 }
 
-/** Segments of a final reply body; the first leaves room for the summary line. */
+const PAGE_TAG_RESERVE = measure("\n\n（999/999）");
+
+/** Segments of a final reply body; the first leaves room for the summary line, and multi-part replies end with `（i/N）`. */
 export function replySegments(reply: ReplyContext, body: string): string[] {
   const firstReserve = reserve(reply);
-  return splitText(body, firstReserve ? { firstReserve } : {});
+  const single = splitText(body, firstReserve ? { firstReserve } : {});
+  if (single.length <= 1) return single;
+  const chunks = splitText(body, {
+    maxChars: 3500 - PAGE_TAG_RESERVE.chars,
+    maxBytes: 10 * 1024 - PAGE_TAG_RESERVE.bytes,
+    ...(firstReserve ? { firstReserve } : {}),
+  });
+  return chunks.length <= 1 ? chunks : chunks.map((chunk, index) => `${chunk}\n\n（${index + 1}/${chunks.length}）`);
 }
 
 /** One segment of a final reply (Markdown); the lead segment carries the summary and the @ in a group. */
@@ -77,15 +86,17 @@ export function replyMessage(reply: ReplyContext, segment: string, lead: boolean
 }
 
 /** A notice (status, receipt, error) as messages. */
-function noticeMessages(reply: ReplyContext, text: string): OutboundMessage[] {
+function noticeMessages(reply: ReplyContext, text: string, mention = false): OutboundMessage[] {
   if (reply.kind !== "group") return splitText(text).map(textMessage);
-  return replySegments(reply, text).map((segment, index) => markdownMessage(index === 0 ? summaryLine(reply) + segment : segment));
+  const firstReserve = reserve(reply);
+  return splitText(text, firstReserve ? { firstReserve } : {}).map((segment, index) =>
+    markdownMessage(index === 0 ? summaryLine(reply) + segment : segment, index === 0 && mention ? reply.senderImUserId : undefined));
 }
 
 /** Send a notice; false unless every segment was confirmed. Best effort: never throws for platform failures. */
-export async function sendNotice(outbound: Outbound, reply: ReplyContext, text: string, options: { signal?: AbortSignal } = {}): Promise<boolean> {
+export async function sendNotice(outbound: Outbound, reply: ReplyContext, text: string, options: { signal?: AbortSignal; mention?: boolean } = {}): Promise<boolean> {
   return outbound.sequence(targetOf(reply), async send => {
-    for (const message of noticeMessages(reply, text)) {
+    for (const message of noticeMessages(reply, text, options.mention)) {
       const outcome = await send(message, { replyMsgId: reply.msgUid, ...(options.signal ? { signal: options.signal } : {}) });
       if (outcome.status !== "sent") return false;
     }

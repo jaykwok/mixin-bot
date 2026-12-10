@@ -26,7 +26,7 @@ const lifecycleModule = pathToFileURL(join(import.meta.dir, "../../ops/core/wind
 export const TOOLS: WindowsTools = { format: "1", bun: "C:\\fixture\\bun\\bun.exe", git: "C:\\fixture\\Git\\cmd\\git.exe", uv: "C:\\fixture\\uv\\uv.exe",
   bash: "C:\\fixture\\Git\\bin\\bash.exe" };
 // The snapshot's restore range (windows-deployment-platform.ps1 $paths).
-const SAVED = ["data/config", "data/runtime/pi/settings.json", "data/runtime/models-store.json", "data/runtime/bot-launcher.ps1", "data/state/bot-port", "data/state/workspace-root"];
+const SAVED = ["data/config", "data/runtime/pi/settings.json", "data/runtime/pi/auth.json", "data/runtime/models-store.json", "data/runtime/bot-launcher.ps1", "data/state/bot-port", "data/state/workspace-root"];
 
 /** interrupt: the entry dies right after publishing the transaction, before the stop (confirming the snapshot then fails once). */
 type WindowsDeployFailure = "verification-health" | "start-verification" | "apply" | "commit-reply" | "interrupt";

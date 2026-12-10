@@ -215,9 +215,11 @@ function printFootnote(): void {
   console.log(TOKEN_NOTE);
 }
 
+const spaceTitle = (id: string) => id === "direct" ? "单聊" : `群 ${id}`;
+
 function printGroup(stats: GroupStats, window: Window): void {
   const span = `${formatDay(stats.firstAt)} ~ ${formatDay(stats.lastAt)}`;
-  console.log(`群 ${stats.group}   ${span}${describeWindow(window)}`);
+  console.log(`${spaceTitle(stats.group)}   ${span}${describeWindow(window)}`);
   console.log("");
   console.log(`  使用人数    ${stats.users.length} 人`);
   console.log(
@@ -327,12 +329,12 @@ async function main(args: string[]): Promise<number> {
 
   const group = await resolveStatsGroup(groupId, root, selection);
   if (!group) {
-    console.error(`统计账本里找不到群 ${groupId}。不带参数运行可以列出有记录的群。`);
+    console.error(`统计账本里找不到${spaceTitle(groupId)}。不带参数运行可以列出有记录的空间。`);
     return 1;
   }
   const stats = await collectGroup(group, root, window);
   if (stats.users.length === 0 && !hasTokens(stats.tokens)) {
-    console.log(`群 ${group} 在该区间内没有使用记录 ${describeWindow(window)}。`);
+    console.log(`${spaceTitle(group)} 在该区间内没有使用记录 ${describeWindow(window)}。`);
   }
   printAnalysis([stats], window, await collectComparisons(root, window), new Set([group]));
   printGroup(stats, window);

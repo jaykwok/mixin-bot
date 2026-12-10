@@ -74,7 +74,7 @@ function Find-OpsBun {
             $ver = [string](& $candidate --version 2>$null | Select-Object -First 1)
             if ($LASTEXITCODE -eq 0 -and $ver.Trim() -match '^(\d+)\.(\d+)\.(\d+)') {
                 $parsed = [version]::new([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
-                if ($parsed -ge [version]"1.4.4") { return $candidate }
+                if ($parsed -ge [version]"1.4.5") { return $candidate }
             }
         } catch { continue }
     }
@@ -136,9 +136,9 @@ if (-not $BunPath) {
         exit $LASTEXITCODE
     }
     if ($Command -in @("doctor", "status")) {
-        Exit-DoctorUnavailable "宿主机 Bun" "没有可用的 Bun 1.4.4 或更高版本，未体检" "安装 Bun 1.4.4 或更高版本（https://bun.sh/docs/installation）后重试。"
+        Exit-DoctorUnavailable "宿主机 Bun" "没有可用的 Bun 1.4.5 或更高版本，未体检" "安装 Bun 1.4.5 或更高版本（https://bun.sh/docs/installation）后重试。"
     }
-    Write-Host "[x] 找不到 Bun 1.4.4 或更高版本；请先安装 Bun（https://bun.sh/docs/installation）后重试。" -ForegroundColor Red
+    Write-Host "[x] 找不到 Bun 1.4.5 或更高版本；请先安装 Bun（https://bun.sh/docs/installation）后重试。" -ForegroundColor Red
     exit 1
 }
 

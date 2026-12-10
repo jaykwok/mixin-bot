@@ -130,3 +130,44 @@ test("内置服务商、协议和模型目录来自 Pi，不读取部署配置",
   expect(result.apis).toContain("openai-completions"); expect(result.models.length).toBeGreaterThan(0);
   expect(result.models.some(value => value.provider === "openai")).toBe(true);
 });
+
+test("自定义服务商不得复用内置服务商 ID，且列举自定义模型时不读取正式 auth.json", async () => {
+  const f = await tempFixture("configuration-custom-isolation-");
+  const seen: Record<string, string>[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(request) {
+      seen.push(Object.fromEntries(request.headers));
+      return Response.json({ data: [{ id: "m1" }] });
+    },
+  });
+  try {
+    const baseUrl = `http://127.0.0.1:${server.port}/v1`;
+    await mkdir(join(f.root, "data/runtime/pi"), { recursive: true });
+    await writeFile(join(f.root, "data/runtime/pi/auth.json"), JSON.stringify({
+      openai: { type: "api_key", key: "sk-official-must-not-leak" },
+      gateway: { type: "api_key", key: "sk-stored-must-not-leak" },
+    }));
+    await expect(listProviderModels({ provider: "openai", config: { api: "openai-completions", baseUrl, apiKey: "sk-custom" } }, { root: f.root, temporaryRoot: join(f.root, "tmp") }))
+      .rejects.toThrow("内置服务商重名");
+    expect(seen).toHaveLength(0);
+
+    await listProviderModels({ provider: "gateway", config: { api: "openai-completions", baseUrl } }, { root: f.root, temporaryRoot: join(f.root, "tmp") });
+    expect(seen.at(-1)?.authorization).toBeUndefined();
+
+    const colliding: ConfigurationSnapshot = {
+      kind: "models",
+      binding: null,
+      files: {
+        models: JSON.stringify({ providers: { openai: { api: "openai-completions", baseUrl, apiKey: "sk-custom", models: [{ id: "m1", name: "m1", contextWindow: 8192, maxTokens: 1024, reasoning: false, input: ["text"] }] } } }),
+        settings: JSON.stringify({ defaultProvider: "openai", defaultModel: "m1" }),
+        catalog: null,
+      },
+    };
+    await expect(checkConfiguration(colliding, { root: f.root, temporaryRoot: join(f.root, "tmp") })).rejects.toThrow("内置服务商重名");
+  } finally {
+    await server.stop(true);
+    await f.cleanup();
+  }
+});

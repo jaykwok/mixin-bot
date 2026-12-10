@@ -8,6 +8,7 @@ import { PlatformClient } from "../../src/integrations/open-platform/client.ts";
 import { relayBackendId, validateRelayConfig } from "../../src/integrations/relay-s3.ts";
 import { readRelayIndex, RelayIndexFormatError } from "../../src/integrations/relay-index.ts";
 import { readAuxiliaryConfig } from "../../src/core/auxiliary-config.ts";
+import { PI_AUTH_PATH } from "../../src/core/storage.ts";
 import { randomUUID } from "node:crypto";
 import { windowsPrivateOwner } from "../../src/lib/windows-private-directory.ts";
 import { configurationKind, configurationFiles, configurationObject, type ConfigurationSnapshot } from "./configuration-form.ts";
@@ -77,31 +78,50 @@ export async function checkConfiguration(snapshot: ConfigurationSnapshot, option
   // Startup also resolves auxiliary.json's references (data-validation.ts); its own errors name the file and fields only.
   const auxiliary = readAuxiliaryConfig(join(root, "data/config/auxiliary.json"));
   let missing: string[] = [];
+  let builtinConflict: string | undefined;
   const dir = await privateDirectory(options.temporaryRoot);
   try {
     const paths = { models: join(dir, "models.json"), settings: join(dir, "settings.json"), catalog: join(dir, "models-store.json") };
     for (const key of ["models", "settings", "catalog"] as const) {
       if (snapshot.files[key] !== null) await writeFile(paths[key], snapshot.files[key] ?? "{}", { mode: 0o600, flag: "wx" });
     }
-    const runtime = await openModelRuntime({ modelsPath: paths.models, modelsStorePath: paths.catalog, writableCatalog: options.refresh === true });
-    const settings = openSettings(paths.settings), provider = settings.getDefaultProvider();
-    if (options.refresh) {
-      if (!options.network || !provider) throw new Error("联网刷新需要明确授权并选择服务商");
-      const refreshed = await runtime.refresh({ providers: [provider], allowNetwork: true, force: true });
-      if (refreshed.errors.has(provider)) throw new Error("所选服务商的模型目录刷新失败");
+    const configuredProviders = doc(snapshot.files.models).providers;
+    if (configuredProviders && typeof configuredProviders === "object" && !Array.isArray(configuredProviders)) {
+      const customIds = Object.entries(configuredProviders as Record<string, unknown>)
+        .filter(([, entry]) => entry && typeof entry === "object" && !Array.isArray(entry) && (entry as Record<string, unknown>).baseUrl !== undefined)
+        .map(([id]) => id);
+      if (customIds.length) {
+        const builtins = await openModelRuntime({ modelsPath: null, authPath: join(dir, "absent-auth.json"), modelsStorePath: join(dir, "absent-cache.json"), refreshOnCreate: false });
+        builtinConflict = customIds.find(id => builtins.getProvider(id));
+      }
     }
-    const selected = await resolveModelSelection(runtime, settings, { signal: AbortSignal.timeout(30_000) });
-    missing = (["classifier", "image"] as const).flatMap(type => {
-      const ref = auxiliary?.[type];
-      return ref && !runtime.getModelOfType(type, ref.provider, ref.modelId) ? [`${type} 模型 ${ref.provider}/${ref.modelId}`] : [];
-    });
-    result.summary.push(`模型：${selected.model.provider}/${selected.model.id}`, `协议：${selected.model.api}；上下文 ${selected.model.contextWindow}，输出上限 ${selected.model.maxTokens}。`,
-      `推理级别：${selected.thinkingLevel}；Pi 校验通过，未发起模型推理。`);
-    if (options.refresh) result.catalog = await readFile(paths.catalog, "utf8");
+    if (!builtinConflict) {
+      const runtime = await openModelRuntime({
+        modelsPath: paths.models,
+        authPath: join(root, PI_AUTH_PATH),
+        modelsStorePath: paths.catalog,
+        writableCatalog: options.refresh === true,
+      });
+      const settings = openSettings(paths.settings), provider = settings.getDefaultProvider();
+      if (options.refresh) {
+        if (!options.network || !provider) throw new Error("联网刷新需要明确授权并选择服务商");
+        const refreshed = await runtime.refresh({ providers: [provider], allowNetwork: true, force: true });
+        if (refreshed.errors.has(provider)) throw new Error("所选服务商的模型目录刷新失败");
+      }
+      const selected = await resolveModelSelection(runtime, settings, { signal: AbortSignal.timeout(30_000) });
+      missing = (["classifier", "image"] as const).flatMap(type => {
+        const ref = auxiliary?.[type];
+        return ref && !runtime.getModelOfType(type, ref.provider, ref.modelId) ? [`${type} 模型 ${ref.provider}/${ref.modelId}`] : [];
+      });
+      result.summary.push(`模型：${selected.model.provider}/${selected.model.id}`, `协议：${selected.model.api}；上下文 ${selected.model.contextWindow}，输出上限 ${selected.model.maxTokens}。`,
+        `推理级别：${selected.thinkingLevel}；Pi 校验通过，未发起模型推理。`);
+      if (options.refresh) result.catalog = await readFile(paths.catalog, "utf8");
+    }
   } catch {
     // Pi's schema/credential errors can quote native field values or command output. Never forward those to the page/log.
     throw new Error("模型配置未通过 Pi 校验；请检查服务商、模型资料、选型和凭据引用。正式配置未修改");
   } finally { await rm(dir, { recursive: true, force: true }); }
+  if (builtinConflict) throw new Error(`自定义服务商 ${builtinConflict} 不能与 Pi 内置服务商重名，请改用其他 ID。正式配置未修改`);
   // Outside the catch: a reference names a provider and a model id, never a credential.
   if (missing.length) throw new Error(`新的模型配置里没有 auxiliary.json 引用的 ${missing.join("、")}，服务启动会拒绝；请保留它的服务商或先修改 auxiliary.json。正式配置未修改`);
   return result;
@@ -112,7 +132,7 @@ export async function checkConfiguration(snapshot: ConfigurationSnapshot, option
  * the bot does (a literal key, a !command, configured headers); the entry is written only to a private temporary file.
   * @internal
  */
-export async function listProviderModels(request: ModelListRequest, options: { temporaryRoot?: string; fetcher?: typeof fetch } = {}): Promise<ModelListResult> {
+export async function listProviderModels(request: ModelListRequest, options: { root?: string; temporaryRoot?: string; fetcher?: typeof fetch } = {}): Promise<ModelListResult> {
   const value = configurationObject(request), config = configurationObject(value.config);
   if (Object.keys(value).some(key => !["provider", "config", "catalog"].includes(key)) || typeof value.provider !== "string"
     || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value.provider) || ["__proto__", "constructor", "prototype"].includes(value.provider)) throw new Error("模型列表请求无效");
@@ -120,31 +140,41 @@ export async function listProviderModels(request: ModelListRequest, options: { t
   if (!isListableApi(config.api)) throw new Error("这个协议没有模型列表接口，请直接填写模型 ID");
   if (typeof config.baseUrl !== "string") throw new Error("请先填写 API 端点");
   const { openModelRuntime } = await loadModelConfig();
-  const dir = await privateDirectory(options.temporaryRoot);
+  // Never pass real auth.json when listing a custom endpoint so official credentials cannot leak to a custom baseUrl.
+  const dir = await privateDirectory(options.temporaryRoot), authPath = join(dir, "absent-auth.json");
   let auth: { apiKey?: string; headers?: Record<string, string>; baseUrl?: string } | undefined;
+  let builtinConflict = false;
   try {
-    const path = join(dir, "models.json");
-    await writeFile(path, JSON.stringify({ providers: { [value.provider]: config } }), { mode: 0o600, flag: "wx" });
-    const runtime = await openModelRuntime({ modelsPath: path, modelsStorePath: join(dir, "models-store.json") });
-    const resolved = (await runtime.getAuth(value.provider))?.auth;
-    auth = resolved && { ...resolved, headers: Object.fromEntries(Object.entries(resolved.headers ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string")) };
+    const builtins = await openModelRuntime({ modelsPath: null, authPath, modelsStorePath: join(dir, "absent-cache.json"), refreshOnCreate: false });
+    if (builtins.getProvider(value.provider)) {
+      builtinConflict = true;
+    } else {
+      const path = join(dir, "models.json");
+      await writeFile(path, JSON.stringify({ providers: { [value.provider]: config } }), { mode: 0o600, flag: "wx" });
+      const runtime = await openModelRuntime({ modelsPath: path, authPath, modelsStorePath: join(dir, "models-store.json") });
+      const resolved = (await runtime.getAuth(value.provider))?.auth;
+      auth = resolved && { ...resolved, headers: Object.fromEntries(Object.entries(resolved.headers ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === "string")) };
+    }
   } catch {
     // As the check: Pi's errors can quote native field values or command output.
     throw new Error("服务商配置未通过 Pi 校验，无法取得密钥；请检查端点、协议和密钥");
   } finally { await rm(dir, { recursive: true, force: true }); }
+  if (builtinConflict) throw new Error("自定义服务商 ID 不能与 Pi 内置服务商重名，请改用其他 ID");
   const models = await listModels(config.api, auth?.baseUrl ?? config.baseUrl, { apiKey: auth?.apiKey, headers: auth?.headers }, { fetcher: options.fetcher });
   return { protocol: "mixin-configuration-models", version: 1, models };
 }
 
 /** Refresh only the chosen built-in provider, before the user has chosen a model. The cache stays host-side. */
-async function refreshProviderModels(request: ModelListRequest, options: { temporaryRoot?: string }): Promise<ModelListResult> {
+async function refreshProviderModels(request: ModelListRequest, options: { root?: string; temporaryRoot?: string }): Promise<ModelListResult> {
   if (typeof request.catalog !== "string" || Buffer.byteLength(request.catalog) > 8 * 1024 * 1024 || request.config.baseUrl !== undefined) throw new Error("内置模型目录请求无效");
   const { openModelRuntime } = await loadModelConfig(), dir = await privateDirectory(options.temporaryRoot);
+  const authPath = join(resolve(options.root ?? "."), PI_AUTH_PATH);
   try {
     const modelsPath = join(dir, "models.json"), modelsStorePath = join(dir, "models-store.json"), signal = AbortSignal.timeout(30_000);
-    await writeFile(modelsPath, JSON.stringify({ providers: { [request.provider]: request.config } }), { mode: 0o600, flag: "wx" });
+    const providers = Object.keys(request.config).length ? { [request.provider]: request.config } : {};
+    await writeFile(modelsPath, JSON.stringify({ providers }), { mode: 0o600, flag: "wx" });
     await writeFile(modelsStorePath, request.catalog, { mode: 0o600, flag: "wx" });
-    const runtime = await openModelRuntime({ modelsPath, modelsStorePath, writableCatalog: true, signal });
+    const runtime = await openModelRuntime({ modelsPath, authPath, modelsStorePath, writableCatalog: true, signal });
     if (!runtime.getProvider(request.provider)) throw new Error("unknown provider");
     const refreshed = await runtime.refresh({ providers: [request.provider], allowNetwork: true, force: true, signal });
     signal.throwIfAborted();
@@ -152,18 +182,31 @@ async function refreshProviderModels(request: ModelListRequest, options: { tempo
     return { protocol: "mixin-configuration-models", version: 1, models: runtime.getModels(request.provider).map(model => ({ id: model.id,
       name: model.name, contextWindow: model.contextWindow, maxTokens: model.maxTokens, input: model.input })), catalog: await readFile(modelsStorePath, "utf8") };
   } catch {
-    throw new Error("模型目录刷新失败，请检查服务商 ID、API 密钥及其权限和网络；可以重试或使用已有目录");
+    throw new Error("模型目录刷新失败，请检查服务商 ID、凭据及其权限和网络；可以重试或使用已有目录");
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
 /** Bundled provider catalogue only; no network, user keys or existing configuration are read. @internal */
 export async function configurationCatalog() {
-  const [{ openModelRuntime }, { builtinProviders }, { getApiProviders }, { getSupportedThinkingLevels }] = await Promise.all([loadModelConfig(),
-    import("@earendil-works/pi-ai/providers/all"), import("@earendil-works/pi-ai/compat"), import("@earendil-works/pi-ai")]);
+  const [{ openModelRuntime }, { getApiProviders }, { getSupportedThinkingLevels }] = await Promise.all([loadModelConfig(),
+    import("@earendil-works/pi-ai/compat"), import("@earendil-works/pi-ai")]);
   const dir = await mkdtemp(join(tmpdir(), "mixin-configuration-catalog-"));
   try {
-  const runtime = await openModelRuntime({ modelsPath: join(dir, "absent-models.json"), modelsStorePath: join(dir, "absent-cache.json") });
-  const providers = builtinProviders().filter(value => value.auth.apiKey).map(value => ({ id: value.id, name: value.name }));
+  const runtime = await openModelRuntime({ modelsPath: join(dir, "absent-models.json"), authPath: join(dir, "absent-auth.json"), modelsStorePath: join(dir, "absent-cache.json") });
+  // Use runtime.getProviders() rather than builtinProviders() so coding-agent additions like google-ai-ultra are included.
+  const providers = runtime.getProviders().filter(value => value.auth.apiKey || value.auth.oauth).map(value => ({
+    id: value.id,
+    name: value.name,
+    ...(value.auth.apiKey ? { apiKey: true, ...(value.auth.apiKey.login ? { apiKeyLogin: true } : {}) } : {}),
+    ...(value.auth.oauth ? {
+      oauth: {
+        name: value.auth.oauth.name,
+        ...(value.auth.oauth.loginLabel ? { loginLabel: value.auth.oauth.loginLabel } : {}),
+        ...(value.auth.oauth.signedInLabel ? { signedInLabel: value.auth.oauth.signedInLabel } : {}),
+        ...(value.auth.oauth.isSubscription ? { subscription: true } : {}),
+      },
+    } : {}),
+  }));
   return { providers, apis: getApiProviders().map(value => value.api), listable: [...LISTABLE_APIS], models: runtime.getModels().map(model => ({ provider: model.provider, id: model.id,
     name: model.name, contextWindow: model.contextWindow, maxTokens: model.maxTokens, input: model.input, reasoning: model.reasoning,
     cost: { input: model.cost.input, output: model.cost.output, cacheRead: model.cost.cacheRead, cacheWrite: model.cost.cacheWrite }, thinking: getSupportedThinkingLevels(model) })) };

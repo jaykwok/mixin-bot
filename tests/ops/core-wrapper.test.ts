@@ -10,7 +10,7 @@ test.skipIf(process.platform !== "linux")("真实 Shell 服务入口只转交核
   const f = await tempFixture("core-shell-entry-");
   try {
     const runtime = join(f.root, "bun fixture");
-    await writeFile(runtime, "#!/bin/bash\nif [ \"${1:-}\" = --version ]; then printf '1.4.4\\n'; exit 0; fi\nprintf '%s\\n' \"$@\"\nexit 17\n", { mode: 0o700 });
+    await writeFile(runtime, "#!/bin/bash\nif [ \"${1:-}\" = --version ]; then printf '1.4.5\\n'; exit 0; fi\nprintf '%s\\n' \"$@\"\nexit 17\n", { mode: 0o700 });
     for (const [input, target] of [[ ["stop", "--unknown=中文 空格"], ["service", "stop", "--unknown=中文 空格"] ],
       [["history-compact", "--direct", "+123456789"], ["maintenance", "history-compact", "--direct", "+123456789"]],
       [["stat-import", "/some/中文 snapshot.sqlite", "--expect", "a".repeat(64)], ["maintenance", "stat-import", "/some/中文 snapshot.sqlite", "--expect", "a".repeat(64)]],

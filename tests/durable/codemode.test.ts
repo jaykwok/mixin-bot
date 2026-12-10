@@ -21,7 +21,7 @@ import {
 import { obj, str } from "@earendil-works/pi-schema";
 import { openModelRuntime } from "../../src/core/model-config.ts";
 import { isPathInside } from "../../src/contracts/paths.ts";
-import { CODEMODE_INLINE_BUDGET, type CodemodeDetails, codemodeExtension, CodemodeStoreDoc } from "../../src/durable/codemode/index.ts";
+import { type CodemodeDetails, codemodeExtension, CodemodeStoreDoc } from "../../src/durable/codemode/index.ts";
 import { removeResultDirectories, resultsDirName, resultsRoot } from "../../src/durable/results/files.ts";
 import { memberConversation } from "../../src/durable/identity.ts";
 import { openStatsLedger, readLedger } from "../../src/agent/stats-ledger.ts";
@@ -308,7 +308,6 @@ const sendModule: Module = { name: "fixture.send", tools: [send] };
 
 describe("Durable codemode: declarations and scope", () => {
   test("declarations: the official grammar tool, replay safe; plain direct tools; the codemode section lists what scripts can call", async () => {
-    expect(CODEMODE_INLINE_BUDGET).toBe(3000);
     const group = await openGroup({ modules: [echoModule, sendModule] });
     try {
       const codemode = group.extension("mixin.codemode").tools![0]!;
@@ -330,9 +329,11 @@ describe("Durable codemode: declarations and scope", () => {
       expect(declared.codemode).toMatchObject({ description: codemode.description, constrainedSampling: codemode.constrainedSampling });
       const prompt = getCurrentSystemPrompt(request) ?? "";
       const section = prompt.slice(prompt.indexOf("<codemode>\n"));
-      expect(section).toContain("## fixture_ns\nFixture tools for the codemode tests.");
-      expect(section).toContain("### `probe_echo`");
-      for (const name of ["read", "bash", "edit", "write"]) expect(section).toContain(`### \`${name}\``);
+      expect(section).toContain("- fixture_ns: Fixture tools for the codemode tests.");
+      expect(section).toContain("`tools.read()`");
+      expect(section).toContain("`tools.bash()`");
+      // Default upstream inline budget (0) avoids duplicating already-offered declarations and inline namespace bodies.
+      for (const name of ["read", "bash", "edit", "write", "probe_echo"]) expect(section).not.toContain(`### \`${name}\``);
       expect(section).not.toContain("send_probe");
 
       // A conversation that does not select mixin.codemode keeps the plain declarations and has no section.
@@ -366,13 +367,16 @@ const miss = (get) => { try { get(); return "no error"; } catch (error) { return
 return {
   names: ALL_TOOLS.map((tool) => tool.name),
   has: ["read", "probe_echo", "probe_deferred", "send_probe", "probe_off", "codemode"].map((name) => name in tools),
-  typo: miss(() => tools.Read),
+  foldedCase: typeof tools.Read,
+  typo: miss(() => tools.readx),
   send: miss(() => tools.send_probe),
   models: typeof models,
+  apiNs: await api("fixture_ns"),
   search: (await searchTools("echo text back")).map((tool) => tool.name),
   deferredFound: (await searchTools("deferred fixture")).map((tool) => tool.name),
   chinese: (await searchTools("天气预报")).map((tool) => tool.name),
-  scoped: (await searchTools("fixture", { namespace: "fixture_ns" })).map((tool) => tool.name),
+  scoped: (await searchTools("echo", { namespace: "fixture_ns" })).map((tool) => tool.name),
+  scopedNamespaceText: (await searchTools("fixture", { namespace: "fixture_ns" })).map((tool) => tool.name),
   sample: await describeTool("probe_echo"),
   namespace: await describeNamespace("fixture_ns"),
   echo: await tools.probe_echo({ text: "你好" }),
@@ -384,13 +388,17 @@ return {
       expect(value.names).not.toContain("probe_off");
       expect(value.has.slice(0, 2)).toEqual([true, true]);
       expect(value.has.slice(3)).toEqual([false, false, false]);
-      expect(value.typo).toStartWith("tools.Read does not exist. Did you mean tools.read?");
+      expect(value.foldedCase).toBe("function");
+      expect(value.typo).toStartWith("tools.readx does not exist. Did you mean tools.read?");
       expect(value.send).toStartWith("tools.send_probe does not exist.");
       expect(value.models).toBe("undefined");
+      expect(value.apiNs).toContain("tools.probe_echo");
       expect(value.search[0]).toBe("probe_echo");
       expect(value.deferredFound).toContain("probe_deferred");
       expect(value.chinese[0]).toBe("probe_weather");
       expect(value.scoped).toEqual(["probe_echo"]);
+      // Single-namespace search leaves out the shared namespace text so it ranks by the tools themselves.
+      expect(value.scopedNamespaceText).toEqual([]);
       expect(value.sample).toContain("probe_echo");
       expect(value.namespace).toMatchObject({ name: NAMESPACE.name, description: NAMESPACE.description, instructions: NAMESPACE.instructions, tools: ["probe_echo"] });
       expect(value.echo).toEqual({ echo: "你好" });

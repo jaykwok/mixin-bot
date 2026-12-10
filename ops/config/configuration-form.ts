@@ -58,6 +58,41 @@ export function readConfigurationFile(project: string, key: ConfigurationFile): 
     return readFileSync(path, "utf8");
   } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
 }
+
+/** Non-secret projection of Pi's official data/runtime/pi/auth.json (`providerId -> "api_key" | "oauth"`). */
+export function readAuthSummary(project: string): Record<string, "api_key" | "oauth"> {
+  const root = resolve(project), path = resolve(root, "data/runtime/pi/auth.json"), rel = relative(root, path);
+  if (rel.startsWith("..")) throw new Error("凭据路径越界");
+  for (let parent = dirname(path); parent !== root; parent = dirname(parent)) {
+    try { const stat = lstatSync(parent); if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error("凭据目录不能是链接或文件"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+  let raw: string;
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 8 * 1024 * 1024) throw new Error("凭据文件类型或大小不受支持");
+    raw = readFileSync(path, "utf8");
+  } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return {}; throw error; }
+  let doc: ObjectValue;
+  try { doc = configurationObject(JSON.parse(raw.replace(/^\uFEFF/, ""))); }
+  catch { throw new Error("data/runtime/pi/auth.json 不是有效 JSON 对象，请先修复或重新登录"); }
+  const summary: Record<string, "api_key" | "oauth"> = {};
+  for (const [id, entry] of Object.entries(doc)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const value = entry as ObjectValue;
+    const envObj = value.env && typeof value.env === "object" && !Array.isArray(value.env) ? Object.values(value.env) : null;
+    const validEnv = value.env === undefined || (envObj !== null && envObj.every(item => typeof item === "string"));
+    const hasEnv = envObj !== null && envObj.some(item => typeof item === "string" && item.trim().length > 0);
+    const hasKey = typeof value.key === "string" && value.key.trim().length > 0;
+    if (value.type === "api_key" && validEnv && (value.key === undefined ? hasEnv : hasKey)) {
+      summary[id] = "api_key";
+    } else if (value.type === "oauth" && typeof value.access === "string" && value.access.trim().length > 0
+      && typeof value.refresh === "string" && typeof value.expires === "number" && Number.isFinite(value.expires)) {
+      summary[id] = "oauth";
+    }
+  }
+  return summary;
+}
 export function configurationSnapshot<K extends StoredConfigurationKind>(project: string, kind: K): ConfigurationSnapshot<K> {
   const files: ConfigurationSnapshot["files"] = {};
   for (const key of configurationFiles(kind)) files[key] = readConfigurationFile(project, key);
@@ -87,13 +122,14 @@ function publicModel(value: unknown): ObjectValue {
 }
 
 /** Safe, deliberately incomplete projection; omitted native fields stay in the host's draft. */
-export function configurationForm(snapshot: ConfigurationSnapshot): ObjectValue {
+export function configurationForm(snapshot: ConfigurationSnapshot, auth: Readonly<Record<string, "api_key" | "oauth">> = {}): ObjectValue {
   if (snapshot.kind === "models") {
     const source = parsed(snapshot.files.models), settings = parsed(snapshot.files.settings), providers = configurationObject(source.providers ?? {});
     const string = (value: unknown) => typeof value === "string" ? value : undefined;
     const levels = configurationObject(settings.modelThinkingLevels ?? {});
     return { kind: snapshot.kind, provider: string(settings.defaultProvider), model: string(settings.defaultModel),
       thinking: string(levels[`${settings.defaultProvider}/${settings.defaultModel}`]) ?? string(settings.defaultThinkingLevel),
+      auth: { ...auth },
       catalogModels: Object.entries(parsed(snapshot.files.catalog)).flatMap(([provider, raw]) => {
         if (!raw || typeof raw !== "object" || !Array.isArray((raw as ObjectValue).models)) return [];
         return ((raw as ObjectValue).models as unknown[]).flatMap(value => {
@@ -143,7 +179,11 @@ function providerEntry(source: ObjectValue, patch: ObjectValue) {
   if (baseUrl !== undefined && publicUrl(baseUrl) !== baseUrl) throw new Error("模型端点必须是无账号、查询参数和片段的 HTTP(S) 地址");
   // A native provider may contain arbitrary authentication headers or command references. Do not silently transfer it.
   if (Object.keys(previous).length && (previous.api !== api || previous.baseUrl !== baseUrl)) throw new Error("修改服务协议或端点请使用新的服务商 ID，避免把原有凭据和原生字段带到另一端点");
-  const provider: ObjectValue = { ...previous, apiKey: secret(patch.key, previous.apiKey), ...patch.mode === "custom" ? { api, baseUrl } : {} };
+  const apiKey = patch.mode === "builtin" && patch.key === undefined
+    ? undefined
+    : secret(patch.key, previous.apiKey, true, patch.mode === "builtin");
+  const provider: ObjectValue = { ...previous, ...patch.mode === "custom" ? { api, baseUrl } : {} };
+  if (apiKey === undefined) delete provider.apiKey; else provider.apiKey = apiKey;
   return { id, previous, provider, providers };
 }
 
@@ -209,17 +249,20 @@ export function editConfiguration(base: ConfigurationSnapshot, input: unknown): 
   } else {
     if (typeof patch.model !== "string") throw new Error("内置模型只需选择模型 ID");
     if (limits) {
-      const overrides = configurationObject(previous.modelOverrides ?? {});
+      const overrides = { ...configurationObject(previous.modelOverrides ?? {}) };
       const edited = { ...configurationObject(overrides[modelId] ?? {}) };
       for (const key of ["contextWindow", "maxTokens"]) { delete edited[key]; if (limits[key] !== undefined) edited[key] = limits[key]; }
       if (Object.keys(edited).length) overrides[modelId] = edited; else delete overrides[modelId];
-      provider.modelOverrides = overrides;
+      if (Object.keys(overrides).length) provider.modelOverrides = overrides; else delete provider.modelOverrides;
     }
   }
   const settings = parsed(base.files.settings), levels = configurationObject(settings.modelThinkingLevels ?? {});
   delete levels[`${id}/${modelId}`];
   const thinking = text(patch.thinking);
-  next.files.models = json({ ...source, providers: { ...providers, [id]: provider } });
+  const nextProviders: ObjectValue = { ...providers };
+  if (patch.mode === "builtin" && Object.keys(provider).length === 0) delete nextProviders[id];
+  else nextProviders[id] = provider;
+  next.files.models = json({ ...source, providers: nextProviders });
   next.files.settings = json({ ...settings, defaultProvider: id, defaultModel: modelId, defaultThinkingLevel: thinking, modelThinkingLevels: levels });
   return next;
 }

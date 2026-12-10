@@ -456,7 +456,7 @@ ${input.detail && input.groups.length === 1 && input.groups[0] === input.detail
   : `${analysisSections(input, input.groups, "所选群汇总", input.comparisonScope ? new Set(input.comparisonScope) : undefined)}${input.detail ? `\n${detailSection(input, input.detail)}\n${analysisSections(input, [input.detail], (input.groupTitle ?? ((g: string) => g))(input.detail.group), new Set([input.detail.group]))}` : ""}`}
   <footer class="page">
     统计口径：一条发给机器人的消息算一次提问（含干活途中的插话），/help /clear 等指令不计入。<br>
-    数据来自使用统计账本，清空上下文或归档历史不影响已入账的数字。附件数只算带 fileId 的成功工具结果，生成链接不等于送达。<br>
+    数据来自使用统计账本，清空上下文或归档历史不影响已入账的数字。<br>
     ${esc(STATS_NOTE)}
   </footer>
 </main>

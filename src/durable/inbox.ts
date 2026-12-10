@@ -130,8 +130,7 @@ export async function commitInboxAdmission(params: {
     const point: ControlWatermark = { epoch, receivedAt };
     if (memberWatermarks.cancelBefore) inbox.cancelBefore = maxWatermark(inbox.cancelBefore, memberWatermarks.cancelBefore);
     if (memberWatermarks.clearBefore) inbox.clearBefore = maxWatermark(inbox.clearBefore, memberWatermarks.clearBefore);
-    const cancelBoundary = maxWatermark(inbox.cancelBefore, memberWatermarks.cancelBefore);
-    const cancelled = receivedBefore(point, cancelBoundary)
+    const cancelled = receivedBefore(point, inbox.cancelBefore)
       || controls.pending.some((control) => control.phone === phone && receivedBefore(point, control));
     inbox.items.push({ requestId, content, receivedAt, epoch, ...(cancelled ? { cancelled: true } : {}) });
     const records = await recordsOf(tx, phone);
@@ -179,13 +178,12 @@ export async function commitAttachmentRegistration(params: {
     const inbox = await tx.doc(InboxDoc, conversation.id);
     if (memberWatermarks.cancelBefore) inbox.cancelBefore = maxWatermark(inbox.cancelBefore, memberWatermarks.cancelBefore);
     if (memberWatermarks.clearBefore) inbox.clearBefore = maxWatermark(inbox.clearBefore, memberWatermarks.clearBefore);
-    const clearBoundary = maxWatermark(inbox.clearBefore, memberWatermarks.clearBefore);
     const attachment: Attachment = {
       id: newAttachmentId(), msgUid: reply.msgUid, receivedAt, epoch, fileId: event.fileId, kind: event.kind,
       name: event.name, ...(event.size === undefined ? {} : { size: event.size }), ...(event.mimeType ? { mimeType: event.mimeType } : {}),
       reply: structuredClone(reply), state: "pending", at: now,
     };
-    if (receivedBefore(attachment, clearBoundary)
+    if (receivedBefore(attachment, inbox.clearBefore)
       || controls.pending.some((control) => control.phone === phone && control.command === "/clear" && arrivedBefore(attachment, control))) {
       attachment.state = "void";
     } else if (!acceptDownloads) {

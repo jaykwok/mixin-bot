@@ -71,7 +71,14 @@ async function runConfigure(root: string, answers: Record<string, string | boole
         : Array.isArray(answers.AppSecret) ? answers.AppSecret.shift() : "fixture-app-secret",
       select: async (options) => pick(options) ?? fallback(options),
       confirm: async (options) => pick(options) ?? fallback(options),
-      text: async (options) => pick(options) ?? fallback(options),
+      text: async (options) => {
+        const value = pick(options) ?? fallback(options);
+        if (value !== cancelled && options.validate) {
+          const invalid = options.validate(value);
+          if (invalid) throw new Error(String(invalid));
+        }
+        return value;
+      },
     }));
   `);
   const proc = Bun.spawn([process.execPath, "--preload", preload, faults.script ?? CONFIGURE, ...faults.args ?? []], {
@@ -118,9 +125,10 @@ test("内置方式只写凭证，模型资料全部来自 Pi 随包目录", asyn
     });
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
 
-    // models.json 只有凭证：地址、协议和模型定义一个都不复制，升级 Pi 即随之更新。
-    expect(JSON.parse(await readFile(join(files.root, MODELS_JSON), "utf8"))).toEqual({
-      providers: { "zai-coding-cn": { apiKey: "test-only-key" } },
+    // 内置凭据直接写入官方 auth.json；models.json 不复制地址、协议、模型定义或重复 apiKey。
+    expect(JSON.parse(await readFile(join(files.root, MODELS_JSON), "utf8"))).toEqual({ providers: {} });
+    expect(JSON.parse(await readFile(join(files.root, "data/runtime/pi/auth.json"), "utf8"))).toEqual({
+      "zai-coding-cn": { type: "api_key", key: "test-only-key" },
     });
     // 选型落在 Pi 原生 settings.json，不再是自定义的顶层字段。
     expect(JSON.parse(await readFile(join(files.root, PI_SETTINGS), "utf8"))).toMatchObject({
@@ -320,25 +328,28 @@ test("向导保存后两个配置文件的 $schema 和本项目运行策略原�
   } finally { await files.cleanup(); }
 }, 30000);
 
-test("只读校验从缓存恢复动态目录，不创建锁或读取磁盘 auth.json", async () => {
+test("只读校验从缓存恢复动态目录并只读加载 auth.json，不创建锁或修改文件；损坏的 auth.json 被拒绝", async () => {
   const files = await tempFixture("pi-configure-readonly-");
   try {
     await existingConfiguration(files.root);
     const source = getBuiltinModels("openai").find((model) => model.id === "gpt-5.2")!;
     const cached = { ...source, provider: "radius", id: "cached-only-model" };
-    await writeFile(join(files.root, MODELS_JSON), JSON.stringify({ providers: { radius: { apiKey: "fixture-only" } } }));
+    await writeFile(join(files.root, MODELS_JSON), JSON.stringify({ providers: {} }));
     await writeFile(join(files.root, PI_SETTINGS), JSON.stringify({ defaultProvider: "radius", defaultModel: cached.id }));
     const cache = JSON.stringify({ radius: { models: [cached], checkedAt: 123 } });
     await writeFile(join(files.root, MODEL_CATALOG), cache);
     const authPath = join(files.root, "data/runtime/pi/auth.json");
-    await writeFile(authPath, "not JSON: this credential store must never be read");
+    const validAuth = JSON.stringify({ radius: { type: "api_key", key: "fixture-only" } });
+    await writeFile(authPath, validAuth);
     const before = (await readdir(join(files.root, "data"), { recursive: true })).sort();
     const result = await runValidate(files.root, true);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("radius/cached-only-model");
     expect((await readdir(join(files.root, "data"), { recursive: true })).sort()).toEqual(before);
     expect(await readFile(join(files.root, MODEL_CATALOG), "utf8")).toBe(cache);
-    expect(await readFile(authPath, "utf8")).toBe("not JSON: this credential store must never be read");
+    expect(await readFile(authPath, "utf8")).toBe(validAuth);
+    await writeFile(authPath, "not JSON");
+    expect((await runValidate(files.root, true)).code).toBe(1);
   } finally { await files.cleanup(); }
 }, 30000);
 
@@ -409,7 +420,7 @@ test("端点列不出清单时退回手填 id；Pi 不认识的模型要自己�
   }
 }, 30000);
 
-test("重新配置内置服务商清除过时 overrides，使用当前官方元数据", async () => {
+test("重新配置内置服务商保留非凭据 overrides，仅移除旧 apiKey 并写入 auth.json", async () => {
   const files = await tempFixture("pi-configure-preserve-");
   try {
     await mkdir(join(files.root, "data", "config"), { recursive: true });
@@ -420,7 +431,7 @@ test("重新配置内置服务商清除过时 overrides，使用当前官方元�
           headers: { "X-Tenant": "acme" },
           compat: { supportsMaxOutputTokens: false },
           authHeader: true,
-          modelOverrides: { "glm-5.3-flash": { contextWindow: 4096 } },
+          modelOverrides: { "glm-5.3-flash": { contextWindow: 65536, maxTokens: 4096 } },
         },
       },
     }));
@@ -429,7 +440,31 @@ test("重新配置内置服务商清除过时 overrides，使用当前官方元�
     });
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
 
-    expect(JSON.parse(await readFile(join(files.root, MODELS_JSON), "utf8"))).toEqual({ providers: { "zai-coding-cn": { apiKey: "test-only-key" } } });
+    expect(JSON.parse(await readFile(join(files.root, MODELS_JSON), "utf8"))).toEqual({
+      providers: {
+        "zai-coding-cn": {
+          headers: { "X-Tenant": "acme" },
+          compat: { supportsMaxOutputTokens: false },
+          authHeader: true,
+          modelOverrides: { "glm-5.3-flash": { contextWindow: 65536, maxTokens: 4096 } },
+        },
+      },
+    });
+    expect(JSON.parse(await readFile(join(files.root, "data/runtime/pi/auth.json"), "utf8"))).toEqual({
+      "zai-coding-cn": { type: "api_key", key: "test-only-key" },
+    });
+
+    // Re-running keeps the existing auth.json credential by default without overwriting it.
+    await writeFile(join(files.root, "data/runtime/pi/auth.json"), JSON.stringify({
+      "zai-coding-cn": { type: "api_key", key: "kept-existing-key" },
+    }));
+    const kept = await runConfigure(files.root, {
+      "模型接入方式": "builtin", "内置服务商": "zai-coding-cn", "模型": "glm-5.3-flash",
+    });
+    expect({ code: kept.code, stderr: kept.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(await readFile(join(files.root, "data/runtime/pi/auth.json"), "utf8"))).toEqual({
+      "zai-coding-cn": { type: "api_key", key: "kept-existing-key" },
+    });
   } finally {
     await files.cleanup();
   }
@@ -454,8 +489,11 @@ test("部署停机前的模型向导只写暂存：项目文件不变，不取�
     const staged = parseConfigurationStage(await readFile(join(stage, "configuration-models.json"), "utf8"), "models");
     expect(staged.base).toEqual({ kind: "models", binding: CURRENT_APPLICATION, files: { models: originals.get(MODELS_JSON), settings: originals.get(PI_SETTINGS),
       catalog: originals.get(MODEL_CATALOG) } });
-    // The existing provider stays; the chosen built-in one gets only its key.
-    expect(JSON.parse(staged.next.files.models!)).toEqual({ providers: { openai: { apiKey: "original-fixture-key" }, "zai-coding-cn": { apiKey: "test-only-key" } } });
+    // The existing provider stays in models.json; the chosen built-in credential is saved straight into official auth.json.
+    expect(JSON.parse(staged.next.files.models!)).toEqual({ providers: { openai: { apiKey: "original-fixture-key" } } });
+    expect(JSON.parse(await readFile(join(files.root, "data/runtime/pi/auth.json"), "utf8"))).toEqual({
+      "zai-coding-cn": { type: "api_key", key: "test-only-key" },
+    });
     expect(JSON.parse(staged.next.files.settings!)).toMatchObject({ defaultProvider: "zai-coding-cn", defaultModel: "glm-5.3-flash" });
     expect(await installConfigurationStage(files.root, staged)).toBe(true);
     const validated = await runValidate(files.root);
@@ -493,7 +531,11 @@ test("首次部署停机前先暂存应用机器人凭据、再暂存模型配�
     const result = await runConfigure(files.root, { "AppID": "fixture-app", "平台环境": "staging", ...BUILTIN }, { askAppBot: true, args: ["--stage", stage] });
     expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
     expect(result.stdout).not.toContain("fixture-app-secret");
-    expect(existsSync(join(files.root, "data"))).toBe(false);
+    expect(existsSync(join(files.root, "data/config"))).toBe(false);
+    expect(existsSync(join(files.root, PI_SETTINGS))).toBe(false);
+    expect(JSON.parse(await readFile(join(files.root, "data/runtime/pi/auth.json"), "utf8"))).toEqual({
+      "zai-coding-cn": { type: "api_key", key: "test-only-key" },
+    });
     expect((await readdir(stage)).sort()).toEqual(["configuration-app.json", "configuration-models.json"]);
     const app = parseConfigurationStage(await readFile(join(stage, "configuration-app.json"), "utf8"), "app");
     expect(app).toEqual({ version: 1, base: { kind: "app", binding: null, files: { app: null } }, next: { kind: "app", binding: null,

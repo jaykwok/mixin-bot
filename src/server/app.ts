@@ -56,8 +56,10 @@ let timer: ReturnType<typeof setInterval> | undefined;
 let maintenance: Promise<unknown> | undefined;
 let relayMaintenance: Promise<void> | undefined;
 let messages: DurableService | undefined;
+let modelRuntime: { settleCredentialWrites(): Promise<void> } | undefined;
 let mcp: McpTools | undefined;
 let platform: PlatformClient | undefined;
+let identityDirectory: IdentityDirectory | undefined;
 let stream: StreamConnection | undefined;
 let reads: ReadChannel | undefined;
 let router: InboundRouter | undefined;
@@ -101,8 +103,16 @@ async function shutdown(reason: string, code = 0): Promise<void> {
     const results = await Promise.allSettled([
       server?.stop(), streamStopped, router?.drain(), push?.close(), messages?.close(), mcp?.close(), reads?.close(), application.drain(),
     ]);
-    if (results.some((result) => result.status === "rejected")) code = 1;
+    for (const result of results) {
+      if (result.status === "rejected") {
+        log.error("关机步骤失败: " + String(result.reason));
+        code = 1;
+      }
+    }
+    await identityDirectory?.drain();
     await codemodeWorkers.drain();
+    // Flush any in-flight OAuth refresh write after message runs have drained so rotated refresh tokens are not lost.
+    await modelRuntime?.settleCredentialWrites().catch((error) => log.warn("等待模型凭据落盘失败: " + String(error)));
     await closeRelayIndex().catch(() => {});
     closeStateDatabase();
     if (releaseLease) {
@@ -138,7 +148,7 @@ try {
   const client = platform = new PlatformClient(appBot);
   const outbound = platformOutbound(platform, new MessageSender(platform));
   const directoryClient = new DirectoryClient(platform);
-  const directory = new IdentityDirectory(stateDatabase(), applicationBinding(appBot), { scope: readDirectoryScope() });
+  const directory = identityDirectory = new IdentityDirectory(stateDatabase(), applicationBinding(appBot), { scope: readDirectoryScope() });
   // The host console's reads: a thread and read-only connections of their own, never the service's SQL queue.
   reads = new ReadChannel({ conversations: resolve(LAYOUT.conversations), state: resolve(STATE_DATABASE_PATH) });
   const materialPaths = { workspaceDir: resolve(LAYOUT.workspace), indexPath: resolve(LAYOUT.materialsIndex), ignorePath: resolve(LAYOUT.materialsIgnore) };
@@ -180,6 +190,7 @@ try {
   await mkdir(RUNTIME_DIR, { recursive: true });
   const retention = runtimeSetting("PI_CACHE_RETENTION") as CacheRetention | undefined;
   const selection = await openModelSelection({ signal: application.signal, ...(retention ? { cacheRetention: retention } : {}) });
+  modelRuntime = selection.runtime;
   // The task log extraction (scripts/task-logs.*) reports the last line starting so before a task.
   log.info(`Pi ModelRuntime 就绪（provider=${selection.model.provider}, model=${selection.model.id}, api=${selection.model.api}, ` +
     `thinkingLevel=${selection.thinkingLevel}, 资料 workspace=${resolve(LAYOUT.workspace)}）`);
@@ -211,7 +222,7 @@ try {
     mcp,
     limits: { runTimeoutMs: RUN_TIMEOUT_MS, modelIdleMs: MODEL_IDLE_TIMEOUT_MS, modelResponseMs: MODEL_RESPONSE_TIMEOUT_MS },
     closeout: { closeoutMs: CLOSEOUT_MS, reserveMs: DELIVERY_RESERVE_MS, fallbackMs: FALLBACK_SEND_MS },
-    ...(ACKNOWLEDGE_IDLE_MS > 0 ? { acknowledge: { idleMs: ACKNOWLEDGE_IDLE_MS } } : {}),
+    ...(ACKNOWLEDGE_IDLE_MS > 0 ? { slowNoticeMs: 10_000 } : {}),
     onReport: (error) => log.error("消息服务后台错误: " + String(error)),
     onFatal: (error) => {
       log.error("会话存储发生无法确认的提交失败，立即退出，等待监督器重启: " + String(error) + "; cause: " + String(error.cause));
@@ -233,9 +244,10 @@ try {
   router = new InboundRouter({
     service, push: pushes, directory, outbound, signal: application.signal,
     onUnknown: (unionId) => {
+      if (application.signal.aborted) return;
       void directory.resolveUnionId(unionId, directoryClient, application.signal).then(
-        found => { if (!found) directory.requestScan(directoryClient, application.signal); },
-        () => directory.requestScan(directoryClient, application.signal),
+        found => { if (!found && !application.signal.aborted) directory.requestScan(directoryClient, application.signal); },
+        () => { if (!application.signal.aborted) directory.requestScan(directoryClient, application.signal); },
       );
     },
     onReport: (error) => log.error("入站处理失败: " + String(error)),
@@ -266,7 +278,7 @@ try {
     // Object cleanup keeps its own guard: lengthy stats/session maintenance must not defer it.
     if (!relayMaintenance) {
       relayMaintenance = application.track(sweepExpiredRelayObjects());
-      void relayMaintenance.catch(error => log.error("外链清理失败: " + String(error)))
+      void relayMaintenance.catch(error => { if (!application.signal.aborted) log.error("外链清理失败: " + String(error)); })
         .finally(() => { relayMaintenance = undefined; });
     }
     if (maintenance) return;

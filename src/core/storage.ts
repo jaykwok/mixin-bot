@@ -10,7 +10,8 @@ export const RUNTIME_DIR = join(DATA_DIR, "runtime");
 /**
  * User-managed configuration and secrets.
  *
- * models.json 是 Pi 自己的格式：声明服务商、凭证和模型，由 Pi 解析和校验。它放在
+ * models.json 是 Pi 自己的格式：声明自定义服务商（含其凭证和模型）及可选覆盖，由 Pi
+ * 解析和校验。内置服务商的 API 密钥与 OAuth 令牌另存在 PI_AUTH_PATH；models.json 放在
  * data/config 而不是 Pi 默认的 agent 目录，是为了让备份、权限和「哪些文件必须保留」
  * 这几件事只有一个入口。选中哪个模型另存在 PI_SETTINGS_PATH。
  */
@@ -29,7 +30,7 @@ export const STATE_DATABASE_PATH = join(STATE_DIR, "agent.sqlite");
 
 /**
  * 项目私有的 Pi agent 目录，就是 Pi 各处 agentDir 参数指的那个目录；会话历史另存在
- * data/conversations 下。目录里除可重建资源外还有 settings.json，删掉会丢选型，要备份。
+ * data/conversations 下。目录里除可重建资源外还有 settings.json 与 auth.json，删掉会丢选型或内置凭据，要备份。
  */
 export const PI_AGENT_DIR = join(RUNTIME_DIR, "pi");
 /**
@@ -37,6 +38,13 @@ export const PI_AGENT_DIR = join(RUNTIME_DIR, "pi");
  * Pi 对 agentDir 的默认约定。
  */
 export const PI_SETTINGS_PATH = join(PI_AGENT_DIR, "settings.json");
+/**
+ * Pi 官方凭据存储（auth.json，权限 0600）：保存内置服务商的 API 密钥与 OAuth 令牌。
+ * 由官方 AuthStorage 串行加锁读写；运行中服务自动刷新 OAuth 时写回此文件，需纳入秘密备份。
+ */
+export const PI_AUTH_PATH = join(PI_AGENT_DIR, "auth.json");
+/** Pi 登录流按需持久化的稳定安装标识（例如 OpenAI host ID），非凭据。 */
+export const PI_DEVICE_ID_PATH = join(PI_AGENT_DIR, "device-id");
 /**
  * Pi 模型目录缓存，与用户配置分开保存。只有配置向导会联网刷新它；机器人进程一律离线读，
  * 动态目录服务商依赖它离线启动；移除后需重新运行向导刷新目录。

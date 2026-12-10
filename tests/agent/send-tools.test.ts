@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 
 import { join } from "node:path";
 import { formatSize } from "@earendil-works/pi-coding-agent";
-import { resolveSource, sendTools, type SendToolsOptions } from "../../src/agent/send-tools.ts";
+import { resolveSource, sendTools, stagedFilename, truncateUtf8Filename, type SendToolsOptions } from "../../src/agent/send-tools.ts";
 import { runMemberTool, toolNamed } from "../helpers/member-tools.ts";
 import { createOutboundNotes, recordingChannel } from "../helpers/outbound-notes.ts";
 import { NATIVE_FILE_MAX_BYTES } from "../../src/core/config.ts";
@@ -355,6 +355,77 @@ describe("attachment send tools", () => {
 
       // Incomplete file refused by registerChecked never reaches channel.file.
       await expect(runMemberTool(fileTool, { deliverable: "incomplete", checked: ["数据核对"] })).rejects.toThrow("结构不完整");
+      expect(recording.sent).toHaveLength(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("truncates filenames by UTF-8 bytes preserving extensions and surrogate pairs, and stages copies with UUID names", async () => {
+    const cjk = `${"量子密信产品解决方案".repeat(10)}.docx`;
+    const cappedCjk = truncateUtf8Filename(cjk, 200);
+    expect(Buffer.byteLength(cappedCjk, "utf8")).toBeLessThanOrEqual(200);
+    expect(cappedCjk.endsWith(".docx")).toBe(true);
+
+    const emoji = `${"😀".repeat(80)}.png`;
+    const cappedEmoji = truncateUtf8Filename(emoji, 200);
+    expect(Buffer.byteLength(cappedEmoji, "utf8")).toBeLessThanOrEqual(200);
+    expect(cappedEmoji.endsWith(".png")).toBe(true);
+    expect(Buffer.from(cappedEmoji, "utf8").toString("utf8")).toBe(cappedEmoji);
+
+    const staged = stagedFilename(cjk);
+    expect(staged).toMatch(/^[0-9a-f-]{36}\.docx$/);
+    const longExtStaged = stagedFilename(`file.${"中".repeat(50)}`);
+    expect(Buffer.byteLength(longExtStaged, "utf8")).toBeLessThanOrEqual(68);
+    expect(Buffer.from(longExtStaged, "utf8").toString("utf8")).toBe(longExtStaged);
+
+    const root = await mkdtemp(join(tmpdir(), "mixin-bot-utf8name-"));
+    const workspace = join(root, "workspace"), userTemp = join(root, "tmp");
+    await Promise.all([mkdir(workspace), mkdir(userTemp)]);
+    try {
+      await writeFile(join(workspace, "a.docx"), "payload");
+      const recording = recordingChannel();
+      const fileTool = sendTool("send_file", {
+        channel: recording.channel,
+        notes: createOutboundNotes(),
+        workspaceDir: workspace,
+        tempDir: userTemp,
+      });
+      await runMemberTool(fileTool, { source: "a.docx", filename: cjk });
+      expect(recording.sent).toHaveLength(1);
+      expect(Buffer.byteLength(recording.sent[0]!.name, "utf8")).toBeLessThanOrEqual(200);
+      expect(recording.sent[0]!.name.endsWith(".docx")).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("send_file with both deliverable and existing source compares file digest rather than basename", async () => {
+    const root = await mkdtemp(join(tmpdir(), "mixin-bot-both-"));
+    const workspace = join(root, "workspace"), userTemp = join(root, "tmp"), artifacts = join(root, "artifacts");
+    await Promise.all([mkdir(workspace), mkdir(userTemp), mkdir(artifacts)]);
+    try {
+      const registeredPath = join(artifacts, "方案.docx");
+      const differentSameName = join(userTemp, "方案.docx");
+      const identicalOtherName = join(userTemp, "副本.docx");
+      await writeFile(registeredPath, "registered-bytes");
+      await writeFile(differentSameName, "different-bytes!");
+      await writeFile(identicalOtherName, "registered-bytes");
+      const recording = recordingChannel();
+      const fileTool = sendTool("send_file", {
+        channel: recording.channel,
+        notes: createOutboundNotes(),
+        workspaceDir: workspace,
+        tempDir: userTemp,
+        extraRoots: [artifacts],
+        deliverable: async (name) => {
+          if (name.includes("方案")) return { path: registeredPath, name: "方案.docx" };
+          throw new Error("missing");
+        },
+      });
+      await expect(runMemberTool(fileTool, { deliverable: "方案", source: differentSameName })).rejects.toThrow("source 和 deliverable 填其中一个");
+      await expect(runMemberTool(fileTool, { deliverable: "方案", source: "https://example.com/方案.docx" })).rejects.toThrow("source 和 deliverable 填其中一个");
+      await runMemberTool(fileTool, { deliverable: "方案", source: identicalOtherName });
       expect(recording.sent).toHaveLength(1);
     } finally {
       await rm(root, { recursive: true, force: true });

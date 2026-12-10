@@ -30,7 +30,7 @@ export function platformEndpoints(environment: PlatformEnvironment): PlatformEnd
   return {
     api,
     stream: `${api.replace(/^https:/, "wss:")}/open-apis/v1/events/stream`,
-    storage: url => url.protocol === "https:" && (url.hostname === "imfl.zdxlz.com" || url.hostname.endsWith(".zdxlz.com")),
+    storage: url => url.protocol === "https:" && url.hostname.endsWith(".zdxlz.com"),
   };
 }
 

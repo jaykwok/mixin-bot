@@ -1,6 +1,6 @@
 // Model access for the Durable engine. One ModelRuntime and model selection per process,
-// (src/core/model-config.ts: models.json, read-only model catalogue, in-memory credentials, no catalogue network); one
-// request door per space Harness, since controls hold the requests of members of one space.
+// (src/core/model-config.ts: official writable AuthStorage on auth.json, models.json, read-only model catalogue, no
+// catalogue network); one request door per space Harness, since controls hold the requests of members of one space.
 //
 // The door wraps the runtime as `HarnessOptions.models` and finds each request's member from its provider session id
 // (`memberSessions` below). Credentials stay the runtime's: the door asks
@@ -32,6 +32,7 @@ export interface ModelSelection {
 export interface ModelSelectionOptions {
   signal?: AbortSignal;
   modelsPath?: string;
+  authPath?: string;
   modelsStorePath?: string;
   settingsPath?: string;
   cacheRetention?: CacheRetention;
@@ -42,7 +43,13 @@ export interface ModelSelectionOptions {
  * not a routed model, which the request door cannot send. The service entry (src/server/app.ts) opens it at startup.
  */
 export async function openModelSelection(options: ModelSelectionOptions = {}): Promise<ModelSelection> {
-  const runtime = await openModelRuntime({ signal: options.signal, modelsPath: options.modelsPath, modelsStorePath: options.modelsStorePath });
+  const runtime = await openModelRuntime({
+    signal: options.signal,
+    modelsPath: options.modelsPath,
+    authPath: options.authPath,
+    modelsStorePath: options.modelsStorePath,
+    writableAuth: true,
+  });
   return selectModel(runtime, openSettings(options.settingsPath), options);
 }
 

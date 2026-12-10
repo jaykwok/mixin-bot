@@ -5,6 +5,7 @@ import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { PlatformClient, PlatformRequestError } from "../../src/integrations/open-platform/client.ts";
+import { log } from "../../src/core/log.ts";
 import { parseAppBotConfig, platformEndpoints } from "../../src/integrations/open-platform/config.ts";
 import { DirectoryClient, decryptV2 } from "../../src/integrations/open-platform/directory.ts";
 import { downloadFile, uploadFile } from "../../src/integrations/open-platform/files.ts";
@@ -592,6 +593,39 @@ describe("files", () => {
       // The fake refuses a fileHash that is not the MD5 of the stored parts.
       expect(Buffer.from(fake.files.get(fileKey)!)).toEqual(content);
     } finally { opening.mockRestore(); await fixture.cleanup(); }
+  });
+
+  test("redacts raw fetch and stream errors so presigned upload and download URLs cannot leak", async () => {
+    const fixture = await tempFixture("open-platform-redact-");
+    const realFetch = globalThis.fetch;
+    const warnings: string[] = [];
+    const warnSpy = spyOn(log, "warn").mockImplementation((msg: string) => { warnings.push(msg); });
+    const uploadSecret = "upload-sig-secret-token", downloadSecret = "download-sig-secret-token";
+    const uploadUrl = `${fake.origin}/storage/upload/up-sec/1?X-Amz-Signature=${uploadSecret}`;
+    const downloadUrl = `${fake.origin}/storage/files/dl-sec?X-Amz-Signature=${downloadSecret}`;
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === uploadUrl) return Promise.reject(Object.assign(new Error(`connect failed for ${uploadUrl}`), { code: "ECONNRESET" }));
+      if (url === downloadUrl) return Promise.reject(Object.assign(new Error(`socket dropped at ${downloadUrl}`), { code: "ECONNRESET" }));
+      return realFetch(input, init);
+    }) as typeof fetch);
+    try {
+      const path = join(fixture.root, "small.txt");
+      await writeFile(path, "hello");
+      const api = client({ retryDelaysMs: [1] });
+      fake.route("POST /open-apis/v1/files/upload/init", () => json({ code: 0, success: true, data: { uploadId: "up-sec", chunkSize: 5 * 1024 * 1024,
+        parts: [{ partNumber: 1, uploadUrl }] } }));
+      const uploadErr = await uploadFile(api, { path, fileName: "small.txt", size: 5, mimeType: "text/plain" }).catch(error => error);
+      expect(uploadErr).toBeInstanceOf(PlatformRequestError);
+      expect(uploadErr.message).toBe("上传分片失败：ECONNRESET");
+      expect(uploadErr.cause).toBeUndefined();
+      fake.route("GET /open-apis/v1/files/dl-sec/download", () => json({ code: 0, success: true, data: { fileName: "x", fileUrl: downloadUrl } }));
+      const downloadErr = await downloadFile(api, "dl-sec", join(fixture.root, "out.bin")).catch(error => error);
+      expect(downloadErr).toBeInstanceOf(PlatformRequestError);
+      expect(downloadErr.message).toBe("下载失败：ECONNRESET");
+      expect(downloadErr.cause).toBeUndefined();
+      expect(warnings.some(line => line.includes(downloadSecret) || line.includes(uploadSecret))).toBe(false);
+    } finally { fetchSpy.mockRestore(); warnSpy.mockRestore(); await fixture.cleanup(); }
   });
 
   test("retries a download whose storage fetch failed transiently", async () => {

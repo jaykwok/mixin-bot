@@ -19,7 +19,7 @@ import type { AuditLog } from "./audit.ts";
 import { attachment, safeFileName } from "./export-format.ts";
 import { SECURITY_HEADERS } from "./guard.ts";
 import { fields } from "../../ops/core/operations.ts";
-import { ApiProblem, input, problemOf, redactText, type Route } from "./routes.ts";
+import { ApiProblem, input, redactText, wrapRoute, type Route } from "./routes.ts";
 
 const VIEW_MS = 30 * 60_000;
 const TICKET_MS = 60_000;
@@ -148,14 +148,7 @@ export class PushPage {
   }
 
   routes(): Record<string, Route> {
-    const wrap = (run: Route["run"]): Route => ({ slow: true, run: async context => {
-      try { return await run(context); } catch (error) {
-        if (context.signal.aborted) throw error;
-        const problem = problemOf(error);
-        if (problem instanceof ApiProblem) throw problem;
-        throw new ApiProblem(409, "input", error instanceof Error ? error.message : "请求未完成");
-      }
-    } });
+    const wrap = (run: Route["run"]): Route => wrapRoute(run, error => error instanceof Error ? error.message : "请求未完成");
     const params = (body: unknown, allowed: string[]) => { const value = (body ?? {}) as Record<string, unknown>; fields(value, allowed); return value; };
     const pushId = (value: unknown) => typeof value === "string" && PUSH_ID.test(value) ? value : input("推送编号无效");
     return {

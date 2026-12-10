@@ -8,7 +8,7 @@ export const APP_VERSION: string = manifest.version;
  * Data format version: whether this program can open the existing databases and directories. It changes with the storage
  * format, not with every release.
  *
- * 1: initial MixinBot 0.1.0 layout — application-shared workspace, per-space Durable SQLite (schema 3 / Pi 1.8.0) under
+ * 1: initial MixinBot 0.1.0 layout — application-shared workspace, per-space Durable SQLite (schema 3 / Pi 1.8.0+) under
  * data/conversations, member artifacts under data/state/artifacts, working tmp under data/tmp, stats ledger
  * data/state/stats.sqlite (schema 1), and the state database (directory & push tables).
  */

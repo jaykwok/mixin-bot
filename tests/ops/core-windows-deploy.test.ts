@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -165,3 +166,21 @@ test.concurrent.skipIf(!windows)("Windows 部署在发布事务之前拒绝：�
     expect(await f.deploy(f.stage({ target: f.git("rev-parse", "HEAD") }))).toMatchObject({ outcome: "success", finalState: "running" });
   } finally { await f.cleanup(); }
 }, 120_000);
+
+test.concurrent.skipIf(!windows)("Windows 首次部署在扁平 node_modules 布局下复用刚通过锁文件校验的依赖安装", async () => {
+  const f = await fixture();
+  try {
+    writeFileSync(join(f.project, "package.json"), '{"name":"fixture"}\n');
+    writeFileSync(join(f.project, "bun.lock"), "lock-v1\n");
+    mkdirSync(join(f.project, "node_modules/hono"), { recursive: true });
+    writeFileSync(join(f.project, "node_modules/hono/package.json"), '{"name":"hono"}\n');
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+    writeFileSync(join(f.project, "node_modules/.mixin-fresh-install"), `${sha('{"name":"fixture"}\n')}\n${sha("lock-v1\n")}`);
+    f.git("add", "package.json", "bun.lock"); f.git("commit", "-q", "-m", "lockfiles");
+    const result = await f.deploy(f.stage({ target: f.git("rev-parse", "HEAD") }));
+    expect(result).toMatchObject({ outcome: "success", finalState: "running" });
+    expect(f.events).not.toContain("save-dependencies");
+    expect(f.events).not.toContain("dependencies:install");
+    expect(existsSync(join(f.project, "node_modules/.mixin-fresh-install"))).toBe(false);
+  } finally { await f.cleanup(); }
+}, 60_000);

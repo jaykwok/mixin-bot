@@ -6,60 +6,11 @@ function Save-DeploymentSnapshot($Snapshot) {
     Save-FileAtomically (Join-Path $Snapshot.Path 'deployment.xml') { param($temporary) $saved | Export-Clixml -LiteralPath $temporary }.GetNewClosure()
 }
 
-# 部署/升级事务记录：快照目录中的 transaction 文件，与 Linux 同一格式（每行 key=value）。
-# 记录停机前确认的全部选择；续做和回滚只使用记录值，不重新读取默认值。凭据永不写入。
-function Get-TransactionKeys {
-    return @('format', 'operation', 'snapshot', 'target_sha', 'original_sha', 'original_branch', 'original_workspace_root',
-        'target_workspace_root', 'was_running', 'bot_port', 'reconfigure_ai')
-}
-
-function Test-TransactionValue([string]$Key, [string]$Value) {
-    if ($Value -match '[\x00-\x1f\x7f]') { return $false }
-    switch -CaseSensitive ($Key) {
-        'format' { return $Value -ceq '1' }
-        'operation' { return $Value -cin @('deploy', 'upgrade') }
-        'snapshot' { return $Value -cmatch '^deploy-[A-Za-z0-9]+$' }
-        'target_sha' { return $Value -cmatch '^([0-9a-f]{40}|[0-9a-f]{64})?$' }
-        'original_sha' { return $Value -cmatch '^([0-9a-f]{40}|[0-9a-f]{64})?$' }
-        'original_branch' { return $Value -cmatch '^[^\s~^:?*\[\\]*$' }
-        'original_workspace_root' { return -not $Value -or [IO.Path]::IsPathRooted($Value) }
-        'target_workspace_root' { return -not $Value -or [IO.Path]::IsPathRooted($Value) }
-        'was_running' { return $Value -cin @('0', '1') }
-        'reconfigure_ai' { return $Value -cin @('0', '1') }
-        'bot_port' { $number = 0; return ($Value -cmatch '^[1-9][0-9]{0,4}$') -and [int]::TryParse($Value, [ref]$number) -and $number -le 65535 }
-    }
-    return $false
-}
-
-# 当前发布必须有完整记录；其他格式的记录不被识别。
-function Read-DeploymentTransaction([string]$Directory) {
-    $path = Join-Path $Directory 'transaction'
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw '事务格式不匹配：缺少当前发布记录' }
-    $record = @{}
-    foreach ($line in [IO.File]::ReadAllLines($path, [Text.UTF8Encoding]::new($false))) {
-        $index = $line.IndexOf('=')
-        if ($index -lt 1) { throw '事务记录无效' }
-        $key = $line.Substring(0, $index)
-        $value = $line.Substring($index + 1)
-        if ($record.ContainsKey($key) -or -not (Test-TransactionValue $key $value)) { throw "事务记录无效：$key" }
-        $record[$key] = $value
-    }
-    foreach ($key in (Get-TransactionKeys)) { if (-not $record.ContainsKey($key)) { throw "事务记录缺少：$key" } }
-    return $record
-}
-
 # 已提交部署保存的外置共享资料目录（绝对路径）；为空表示默认的 workspace。
 function Get-SavedWorkspaceRoot([string]$ProjectRoot) {
     $file = Join-Path $ProjectRoot 'data\state\workspace-root'
     if (Test-Path -LiteralPath $file -PathType Leaf) { return "$(Get-Content -LiteralPath $file -Raw)".Trim() }
     return ''
-}
-
-function Format-DeploymentTransaction($Record) {
-    $kind = if ($Record.operation -eq 'upgrade') { '升级' } else { '部署' }
-    $state = if ($Record.was_running -eq '1') { '运行' } else { '停止' }
-    $sha = if ($Record.target_sha) { $Record.target_sha.Substring(0, 7) } else { '（非 git 部署）' }
-    return "未完成的$($kind)：目标提交 $($sha)；共享资料目录 $(if ($Record.target_workspace_root) { $Record.target_workspace_root } else { 'workspace' })（原 $(if ($Record.original_workspace_root) { $Record.original_workspace_root } else { 'workspace' })）；本机端口 $($Record.bot_port)；原运行状态：$($state)"
 }
 
 function Save-DeploymentDependencies($Snapshot) {
@@ -105,7 +56,7 @@ function Test-Administrator {
     return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-# 部署在停机前找到计划任务要运行的工具（git、GNU bash、Bun ≥ 1.4.4、原生 uv.exe），绝对路径记入暂存，之后不再从 PATH
+# 部署在停机前找到计划任务要运行的工具（git、GNU bash、Bun ≥ 1.4.5、原生 uv.exe），绝对路径记入暂存，之后不再从 PATH
 # 查找。缺少时抛出带安装提示的说明（服务尚未停止）。
 function Find-DeployTools {
     $gitPaths = @(Get-ApplicationPaths "git")
@@ -148,7 +99,7 @@ function Find-DeployTools {
         if ($bun) { break }
     }
     if (-not $bun) { throw 'bun --version 执行失败；找到的 bun 命令都不可用。' }
-    if ([Version]($bun.Version -replace '-.*$', '') -lt [Version]'1.4.4') { throw "需要 Bun 1.4.4 或更高版本（当前 $($bun.Version)）。" }
+    if ([Version]($bun.Version -replace '-.*$', '') -lt [Version]'1.4.5') { throw "需要 Bun 1.4.5 或更高版本（当前 $($bun.Version)）。" }
     $uvPath = @(Get-ApplicationPaths 'uv.exe' | Where-Object { Test-VersionedApplication $_ '^uv ' } | Select-Object -First 1)
     if ($uvPath.Count -ne 1) { throw '缺少原生 uv.exe，请先安装 uv 并加入 PATH。' }
     return [pscustomobject]@{ Git = $workingGitPaths[0]; Bash = $bashPath[0]; Bun = $bun.Path; BunVersion = $bun.Version; Uv = $uvPath[0] }

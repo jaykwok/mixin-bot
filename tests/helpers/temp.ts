@@ -1,9 +1,17 @@
-import { mkdir, mkdtemp, realpath } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { mkdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { move } from "fs-extra";
 import { isPathInside } from "../../src/contracts/paths.ts";
+
+async function moveEntry(source: string, target: string): Promise<void> {
+  try { await rename(source, target); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+    await cp(source, target, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+    await rm(source, { recursive: true, force: true });
+  }
+}
 
 const project = fileURLToPath(new URL("../../", import.meta.url));
 const fixtures = resolve(process.env.TEST_TEMP_ROOT ?? join(project, "tmp/test-fixtures"));
@@ -18,7 +26,7 @@ export async function archiveFixture(path: string, options?: { force?: boolean; 
   try {
     if (!isPathInside(await realpath(dirname(source)), await realpath(fixtures))) throw new Error("Fixture parent escapes test root");
     await mkdir(archive, { recursive: true });
-    await move(source, join(archive, `${basename(source)}-${crypto.randomUUID()}`), { overwrite: false });
+    await moveEntry(source, join(archive, `${basename(source)}-${crypto.randomUUID()}`));
   } catch (error) { if (options?.force && (error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
 }
 

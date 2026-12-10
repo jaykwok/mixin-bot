@@ -124,7 +124,8 @@ if (import.meta.main) {
       return;
     }
     intro("应用机器人配置");
-    await withMaintenance(async () => { await configureAppBot(); outro(`已保存到 ${APP_BOT_CONFIG_PATH}（仅所有者可读）。重启服务后生效。`); });
+    const { assertLocalConfigurationWrite } = await import("../../src/core/maintenance-state.ts");
+    await withMaintenance(async () => { assertLocalConfigurationWrite("."); await configureAppBot(); outro(`已保存到 ${APP_BOT_CONFIG_PATH}（仅所有者可读）。重启服务后生效。`); });
   };
   run().catch(error => {
     if (error instanceof Error && error.name === "AbortError") { process.exitCode = 2; return; }

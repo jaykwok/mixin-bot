@@ -62,3 +62,19 @@ export function problemOf(error: unknown, clean: (text: string) => string = text
   }
   return error;
 }
+
+/** Shared slow-route error boundary that preserves aborts, `ApiProblem`, bot errors and `AuditUnavailable`. */
+export function wrapRoute(run: Route["run"], toMessage: (error: unknown) => string, options: Omit<Route, "run"> = { slow: true }): Route {
+  return {
+    ...options,
+    run: async context => {
+      try { return await run(context); }
+      catch (error) {
+        if (context.signal.aborted) throw error;
+        const mapped = problemOf(error);
+        if (mapped instanceof ApiProblem) throw mapped;
+        throw new ApiProblem(409, "input", toMessage(error));
+      }
+    },
+  };
+}
