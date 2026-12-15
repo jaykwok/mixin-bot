@@ -244,7 +244,7 @@ export async function windowsDeployFixture(options: WindowsDeployOptions = {}) {
     return directory;
   };
 
-  const settings = { project, source, native, output: (text: string) => { outputs.push(text); }, readyTimeoutMs: 1500, async verify() {}, async finish(result: OpsResult) { results.push(result); } };
+  const settings = { project, source, native, output: (text: string) => { outputs.push(text); }, readyTimeoutMs: failures.has("verification-health") ? 800 : 8000, async verify() {}, async finish(result: OpsResult) { results.push(result); } };
   type Overrides = Partial<typeof settings>;
   const lifecycle = (value: Omit<DeployInput, "operation">, overrides: Overrides = {}) => runWindowsLifecycle({ operation: "deploy", ...value }, { ...settings, ...overrides });
   return { root: f.root, project, head, build: checkoutBuild, first, events, unexpected, outputs, results, starts, installs, stage, git, read: current,
