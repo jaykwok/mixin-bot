@@ -173,6 +173,30 @@ test("控制台认证路由：API 密钥即时落盘且脱敏审计，OAuth 缓�
     const out = await routes["POST /api/configuration/auth/logout"]!.run(ctx({ provider: "anthropic" }));
     expect(out).toEqual({ ok: true, credentials: {} });
 
+    // Saving an API key, logging out, or starting a new interactive login for the same provider cancels stale OAuth flows.
+    await routes["POST /api/configuration/auth/start"]!.run(ctx({ provider: "openai", type: "oauth" }, "one"));
+    const staleForKey = helpers.at(-1)!;
+    await routes["POST /api/configuration/auth/start"]!.run(ctx({ provider: "openai", type: "api_key", key: "sk-replace" }, "one"));
+    await Bun.sleep(10);
+    expect(staleForKey.sent.at(-1)).toEqual({ type: "cancel" });
+    staleForKey.exit(0);
+
+    await routes["POST /api/configuration/auth/start"]!.run(ctx({ provider: "anthropic", type: "oauth" }, "one"));
+    const staleForLogout = helpers.at(-1)!;
+    await routes["POST /api/configuration/auth/logout"]!.run(ctx({ provider: "anthropic" }, "one"));
+    await Bun.sleep(10);
+    expect(staleForLogout.sent.at(-1)).toEqual({ type: "cancel" });
+    staleForLogout.exit(0);
+
+    await routes["POST /api/configuration/auth/start"]!.run(ctx({ provider: "openai", type: "oauth" }, "one"));
+    const staleForPeer = helpers.at(-1)!;
+    await routes["POST /api/configuration/auth/start"]!.run(ctx({ provider: "openai", type: "oauth" }, "two"));
+    await Bun.sleep(10);
+    expect(staleForPeer.sent.at(-1)).toEqual({ type: "cancel" });
+    staleForPeer.exit(0);
+    sessions.endAll();
+    helpers.at(-1)!.exit(0);
+
     const auditLogs = (await Promise.all((await readdir(audit.dir)).map(name => readFile(join(audit.dir, name), "utf8")))).join("\n");
     expect(auditLogs).toContain('"action":"provider-auth-save"');
     expect(auditLogs).toContain('"action":"provider-auth-logout"');

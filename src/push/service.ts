@@ -1076,9 +1076,10 @@ export class PushService {
   click(event: StreamEvent): void {
     const payload = event.payload;
     const data = clickData(payload.content);
-    const rawUser = typeof payload.userId === "string" ? payload.userId : "";
-    const rawUnion = payload.union_id ?? payload.unionId;
-    const unionText = typeof rawUnion === "number" && Number.isSafeInteger(rawUnion) ? String(rawUnion) : typeof rawUnion === "string" ? rawUnion : "";
+    const idText = (raw: unknown) => typeof raw === "number" && Number.isSafeInteger(raw) ? String(raw) : typeof raw === "string" ? raw : "";
+    const rawUser = idText(payload.userId);
+    const unionText = idText(payload.union_id ?? payload.unionId);
+    const toUserId = idText(payload.toUserId);
     const card = typeof payload.msgUid === "string" ? payload.msgUid : "";
     // Not a push card's click: the card's message ID and what the event looked like (field names and kinds only) tell a
     // card of another feature from a click whose data arrived in a form or a place this service does not read.
@@ -1086,13 +1087,15 @@ export class PushService {
       log.info(`忽略不属于推送的卡片点击（卡片 ${/^[\x21-\x7e]{1,128}$/.test(card) ? card : "?"}）：${clickShape(payload)}`);
       return;
     }
-    const groupId = typeof payload.groupId === "string" ? payload.groupId : "";
+    const rawGroup = typeof payload.groupId === "string" ? payload.groupId.trim() : "";
     const validUser = /^[\x21-\x7e]{1,128}$/.test(rawUser);
     const validUnion = /^[\x21-\x7e]{1,128}$/.test(unionText);
     if (!validUnion || !/^[\x21-\x7e]{1,128}$/.test(card)) { log.warn("推送卡片点击缺少有效的 union_id 或 msgUid，已丢弃"); return; }
-    if (groupId && !GROUP_ID.test(groupId)) { log.warn("推送卡片点击的群号无效，已丢弃"); return; }
+    if (rawGroup && !GROUP_ID.test(rawGroup)) { log.warn("推送卡片点击的群号无效，已丢弃"); return; }
     const unionId = unionText;
     const userId = validUser ? rawUser : unionId;
+    // Some clients populate groupId on direct-chat card clicks with "0", toUserId (the bot's ID) or the clicker's own ID.
+    const groupId = rawGroup === "0" || (rawGroup !== "" && (rawGroup === toUserId || rawGroup === rawUser || rawGroup === unionId)) ? "" : rawGroup;
     // The same click delivered twice (a reconnect): its stamp, card, button and version repeat.
     const key = `${card}|${event.sentAt ?? ""}|${data.action}|${data.version}|${data.option ?? ""}|${data.forward ?? ""}|${unionId}|${groupId}`;
     if (this.#clicks.has(key)) return;
@@ -1111,13 +1114,30 @@ export class PushService {
     try {
       // Past the deadline the push ends first: the click only shows the end.
       const push = this.#closeIfDue(found) ? this.#store.push(found.id)! : found;
+      const directAction = data.action === "confirm" || data.action === "cancel" || data.action === "remind" || data.action === "forward" || data.action === "keep";
       // Previews, summaries and the cards that ask before handing on go to direct chats only.
+      // When a client still sends a non-empty numeric groupId on a direct-chat card click (seen on some PC/mobile clients),
+      // fall back to direct handling unless groupId names a real recipient group (for ack) or a known group.
       if (groupId) {
-        if (data.action === "confirm" || data.action === "cancel" || data.action === "remind" || data.action === "forward" || data.action === "keep") {
-          log.warn(`推送 ${push.id} 的预览、汇总或转派按钮出现在群里，忽略`);
-        } else this.#recipientClick(push, click, groupId);
+        if (directAction) {
+          if (this.#store.group(groupId)) {
+            log.warn(`推送 ${push.id} 的预览、汇总或转派按钮出现在群里（groupId=${groupId}），忽略`);
+            return;
+          }
+          log.info(`推送 ${push.id} 单聊卡片（${data.action}）点击携带非群组 groupId=${groupId}，按单聊处理`);
+        } else if (data.action === "ack" && this.#store.recipient(push.id, groupMember(groupId))) {
+          this.#recipientClick(push, click, groupId);
+          return;
+        } else if (!this.#store.group(groupId) && this.#directRecipient(push.id, click)) {
+          log.info(`推送 ${push.id} 单聊卡片（${data.action}）点击携带非群组 groupId=${groupId}，已按单聊接收人处理`);
+          this.#recipientClick(push, click);
+          return;
+        } else {
+          log.warn(`推送 ${push.id} 的卡片被不是接收群的群里（groupId=${groupId}）点击，忽略`);
+          return;
+        }
       }
-      else if (data.action === "confirm" || data.action === "cancel") this.#previewClick(push, click);
+      if (data.action === "confirm" || data.action === "cancel") this.#previewClick(push, click);
       else if (data.action === "remind") this.#summaryClick(push, click);
       else if (data.action === "forward" || data.action === "keep") this.#forwardClick(push, click);
       else this.#recipientClick(push, click);
@@ -1457,16 +1477,16 @@ export class PushService {
     return files;
   }
 
+  #directRecipient(pushId: string, click: Click): Recipient | undefined {
+    const member = this.#directory.lookup(click.unionId, click.userId)?.phone;
+    const recipient = member === undefined ? undefined : this.#store.recipient(pushId, member);
+    return recipient ?? this.#store.recipients(pushId).find(each => each.receiveId === click.unionId && memberGroup(each.member) === undefined);
+  }
+
   /** A click on a recipient's card: a person's (found by the clicker), or a group's (`groupId`: anyone there counts). */
   #recipientClick(push: Push, click: Click, groupId?: string): void {
-    let recipient;
-    if (groupId !== undefined) recipient = this.#store.recipient(push.id, groupMember(groupId));
-    else {
-      const member = this.#directory.lookup(click.unionId, click.userId)?.phone;
-      recipient = member === undefined ? undefined : this.#store.recipient(push.id, member);
-      recipient ??= this.#store.recipients(push.id).find(each => each.receiveId === click.unionId && memberGroup(each.member) === undefined);
-    }
-    if (!recipient) { log.warn(`推送 ${push.id} 的卡片被${groupId === undefined ? "非接收人" : "不是接收群的群里"}点击，忽略`); return; }
+    let recipient = groupId !== undefined ? this.#store.recipient(push.id, groupMember(groupId)) : this.#directRecipient(push.id, click);
+    if (!recipient) { log.warn(`推送 ${push.id} 的卡片被${groupId === undefined ? "非接收人" : `不是接收群的群里（groupId=${groupId}）`}点击，忽略`); return; }
     const { member: phone } = recipient;
     if (recipient.card !== click.card) this.#store.updateRecipient(push.id, phone, { card: click.card });
     recipient = this.#store.recipient(push.id, phone)!;

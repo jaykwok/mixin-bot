@@ -2,11 +2,11 @@
 
 [返回开发指南](development.md) · [部署与配置](deployment.md) · [运维手册](operations.md)
 
-机器人使用 Pi Durable 1.9.0。手工修改本页配置前先停止服务，保存后重新启动，启动时会校验配置。模型选择也可通过控制台「模型」页修改；辅助模型和 MCP 在该页显示配置状态，具体字段按下文填写。未配置的辅助模型和 MCP 工具不注册。
+机器人使用 Pi Durable 1.10.0。手工修改本页配置前先停止服务，保存后重新启动，启动时会校验配置。模型选择也可通过控制台「模型」页修改；辅助模型和 MCP 在该页显示配置状态，具体字段按下文填写。未配置的辅助模型和 MCP 工具不注册。
 
 ## 主模型与全局设置
 
-所有成员会话共用一个主模型。控制台「模型 → 全局模型设置」使用 Pi 原生字段；手工配置的定义见 [Pi Settings](https://docs.pi.dev/latest/settings) 和 [Models Configuration](https://docs.pi.dev/latest/models-configuration)。本项目锁定 Pi 1.9.0，升级 Pi 时以安装版本的 schema 校验为准。
+所有成员会话共用一个主模型。控制台「模型 → 全局模型设置」使用 Pi 原生字段；手工配置的定义见 [Pi Settings](https://docs.pi.dev/latest/settings) 和 [Models Configuration](https://docs.pi.dev/latest/models-configuration)。本项目锁定 Pi 1.10.0，升级 Pi 时以安装版本的 schema 校验为准。
 
 | 设置 | 保存位置 | 生效规则 |
 | --- | --- | --- |
@@ -80,7 +80,7 @@ Pi 没有统一的全局上下文长度字段。内置模型如需覆盖上限�
 }
 ```
 
-引用必须来自已经配置的官方模型目录，类型分别为 `classifier`、`image`；可只启用其中一种。带图分类还要求模型声明支持图片输入。服务启动时不联网刷新目录（`allowModelNetwork: false`）：依赖动态目录的服务商（如 Radius 的分类与图片模型，Pi 1.9.0 随包目录暂未内嵌其辅助模型条目）须先经配置向导或控制台联网刷新并保存本地目录缓存 `data/runtime/models-store.json`，再在 `auxiliary.json` 中引用。凭证使用该 provider 的官方解析方式，例如 OpenAI classifier 要求 API key；ChatGPT 登录不自动提供这种权限。
+引用必须来自已经配置的官方模型目录，类型分别为 `classifier`、`image`；可只启用其中一种。带图分类还要求模型声明支持图片输入。服务启动时不联网刷新目录（`allowModelNetwork: false`）：随包内置目录未包含的动态模型条目（如服务商新上架的模型）须先经配置向导或控制台联网刷新并保存本地目录缓存 `data/runtime/models-store.json`，再在 `auxiliary.json` 中引用。凭证使用该 provider 的官方解析方式，例如 OpenAI classifier 要求 API key；ChatGPT 登录不自动提供这种权限。
 
 `document_route` 返回 `text / ocr / layout` 与置信度，帮助选择文档处理路线；它不执行 OCR，也不替代现有文档工具。`generate_image` 调用官方图片模型（支持可选的 `aspectRatio` 与 `size`，如 `16:9`、`2K`），把生成图片保存在服务私有的 `data/state/artifacts/<空间>/<成员>/codemode/`，返回受控路径、图片块与结构化结果（`savedPaths`、`texts`）。发送图片仍由现有 `send_image` 工具完成。两个辅助工具可直接调用，也可经 codemode 调用；原始 `models` 全局保持关闭。
 

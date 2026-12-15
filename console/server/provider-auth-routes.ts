@@ -179,6 +179,12 @@ export class ProviderAuthSessions {
     stopHelper(entry.child, true);
   }
 
+  #cancelProvider(provider: string, message: string): void {
+    for (const existing of this.#sessions.values()) {
+      if (!existing.done && existing.provider === provider) this.#cancel(existing, message);
+    }
+  }
+
   #owned(id: unknown, session: string): ActiveLogin {
     this.#prune();
     if (typeof id !== "string" || !LOGIN_ID.test(id)) throw new ApiProblem(400, "input", "登录会话编号无效");
@@ -245,7 +251,9 @@ export class ProviderAuthSessions {
     if (otherActive + this.#inFlight >= MAX_ACTIVE_SESSIONS) throw new ApiProblem(429, "busy", "当前正在进行的登录会话过多，请稍后重试");
     this.#audit("provider-auth-save", session, provider, authType);
     for (const existing of this.#sessions.values()) {
-      if (!existing.done && existing.session === session) this.#cancel(existing, "已开始新的登录会话");
+      if (!existing.done && (existing.session === session || existing.provider === provider)) {
+        this.#cancel(existing, "已开始新的登录会话");
+      }
     }
     const token = Symbol();
     this.#starting.set(session, token);
@@ -274,6 +282,7 @@ export class ProviderAuthSessions {
         timeout: setTimeout(() => this.#cancel(entry, "登录等待已超时，请重新发起"), AUTH_TIMEOUT_MS),
       };
       entry.timeout.unref();
+      this.#cancelProvider(provider, "已开始新的登录会话");
       this.#starting.delete(session);
       this.#sessions.set(id, entry);
     } finally {
@@ -377,6 +386,7 @@ export class ProviderAuthSessions {
               throw new ApiProblem(400, "input", "API 密钥应为非空文本，且不能含控制字符");
             }
             this.#audit("provider-auth-save", session.label, provider, "api_key");
+            this.#cancelProvider(provider, "已改为保存 API 密钥");
             const result = await this.#runOneShot("login", { version: 1, provider, type: "api_key", key: trimmed }, signal);
             if (result.type !== "done") throw new ApiProblem(409, "input", safeMessage(result.message, "保存凭据未完成"));
             const label = redactText(safeMessage(result.label, "API 密钥已保存")).slice(0, 256) || "API 密钥已保存";
@@ -414,6 +424,7 @@ export class ProviderAuthSessions {
           checkFields(params, ["provider"]);
           const provider = providerId(params.provider);
           this.#audit("provider-auth-logout", session.label, provider);
+          this.#cancelProvider(provider, "已退出该服务商登录");
           const result = await this.#runOneShot("logout", { version: 1, provider }, signal);
           if (result.protocol !== "mixin-provider-auth" || result.version !== 1 || result.ok !== true) {
             throw new ApiProblem(409, "input", "移除凭据未完成，请重试");

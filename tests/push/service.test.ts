@@ -3795,3 +3795,108 @@ test("push card UX polish: options pcLayout pairs buttons 2 per row, group-only 
     expect(h.reports).toEqual([]);
   } finally { await h.close(); }
 });
+
+test("direct card clicks carrying a non-empty numeric groupId (client quirk) still confirm, choose, preview and forward while keeping group boundaries", async () => {
+  const BOT_ID = "171378992142180420";
+  const UNION_PUSHER = "142209044562619401", UNION_ZHANG = "142209044562619402", UNION_LI = "142209044562619403", UNION_WANG = "142209044562619404";
+  const h = harness({
+    people: [
+      { phone: PUSHER, name: "推送人", unionId: UNION_PUSHER },
+      { phone: ZHANG, name: "张三", unionId: UNION_ZHANG },
+      { phone: LI, name: "李四", unionId: UNION_LI },
+      { phone: WANG, name: "王五", unionId: UNION_WANG },
+    ],
+  });
+  try {
+    roles(h, { group: true });
+    h.groupText(G1, WANG, "你好");
+    h.service.saveGroup(G1, { name: "销售一部", state: "registered" });
+    h.groupText(G2, WANG, "你好");
+    const cardOf = (unionId: string, pushId?: string) => h.sent.filter(item => item.kind === "direct" && item.to === unionId && item.message.msgType === "card"
+      && (!pushId || (item.message.content as CardContent).content.includes(pushId))).at(-1)!.message.content as CardContent;
+    const rawClick = (unionId: string, card: CardContent, buttonName: string, cardId: string, groupId: string, extra: Record<string, unknown> = {}) => {
+      const btn = card.tailFields.find(item => item.name === buttonName)!;
+      h.service.click({
+        payload: {
+          eventType: "callback:card_interaction",
+          userId: extra.userId ?? unionId,
+          union_id: unionId,
+          toUserId: BOT_ID,
+          msgUid: cardId,
+          groupId,
+          type: "api",
+          content: { url: btn.value.url, method: "POST", data: btn.value.data },
+        },
+        sentAt: h.clock.now++,
+        receivedAt: h.clock.now,
+      });
+    };
+
+    // 1. Preview confirm clicked inside a known group is still rejected; clicked with a client's bogus DM groupId works.
+    const ackId = h.pushId(await h.service.prepare(
+      { phone: PUSHER, reply: h.reply(PUSHER) },
+      { recipients: [{ name: "张三", phone: ZHANG }, { name: "李四", phone: LI }, { name: "王五", phone: WANG }], subject: "单聊卡片测试", body: "请点已收到", mode: "ack" },
+    ));
+    const preview = cardOf(UNION_PUSHER, ackId);
+    rawClick(UNION_PUSHER, preview, "确认推送", "prev-1", G1);
+    expect(h.store.push(ackId)!.state).toBe("preview");
+    rawClick(UNION_PUSHER, preview, "确认推送", "prev-1", BOT_ID);
+    await h.settle();
+    expect(h.store.push(ackId)!.state).toBe("open");
+
+    // 2. Direct ack clicks carrying groupId="0", groupId=toUserId, or an opaque numeric DM conversation ID all succeed.
+    rawClick(UNION_ZHANG, cardOf(UNION_ZHANG, ackId), "已收到", "rec-z", "0");
+    rawClick(UNION_LI, cardOf(UNION_LI, ackId), "已收到", "rec-l", BOT_ID);
+    rawClick(UNION_WANG, cardOf(UNION_WANG, ackId), "已收到", "rec-w", "999888777666555444");
+    await h.settle();
+    expect(h.store.recipient(ackId, ZHANG)!.ackedAt).not.toBeNull();
+    expect(h.store.recipient(ackId, LI)!.ackedAt).not.toBeNull();
+    expect(h.store.recipient(ackId, WANG)!.ackedAt).not.toBeNull();
+    expect(cardOf(UNION_ZHANG, ackId).status.name).toBe("已确认收到");
+    expect(cardOf(UNION_WANG, ackId).status.name).toBe("已确认收到");
+    expect(h.store.push(ackId)!.state).toBe("closed");
+
+    // 3. Options click and forward confirm with opaque numeric DM groupId both succeed (while unauthorized clickers stay blocked).
+    const optId = h.pushId(await h.service.prepare(
+      { phone: PUSHER, reply: h.reply(PUSHER) },
+      { recipients: [{ name: "张三", phone: ZHANG }], subject: "选择测试", body: "选一个", mode: "options", options: ["同意", "暂缓"] },
+    ));
+    rawClick(UNION_PUSHER, cardOf(UNION_PUSHER, optId), "确认推送", "prev-opt", "888777666555444333");
+    await h.settle();
+    await h.service.forward({ phone: ZHANG }, { push: optId, to: { name: "李四", phone: LI } });
+    const fwdCard = cardOf(UNION_ZHANG, optId);
+    rawClick(UNION_WANG, fwdCard, "确认转派", "fwd-unauth", "888777666555444333");
+    expect(h.store.forwards(optId, "confirmed")).toHaveLength(0);
+    rawClick(UNION_ZHANG, fwdCard, "确认转派", "fwd-ok", "888777666555444333");
+    await h.settle();
+    expect(h.store.forwards(optId, "confirmed")).toHaveLength(1);
+    rawClick(UNION_LI, cardOf(UNION_LI, optId), "同意", "rec-opt", "888777666555444333");
+    await h.settle();
+    expect(h.store.recipient(optId, LI)!.choice).toBe(0);
+
+    // 4. Push to both a person and group G1: G1 click still counts on G1, unrelated known group G2 click is ignored even
+    //    when the clicker is a direct recipient (neither acking nor overwriting the DM card), and person's DM click with
+    //    an opaque non-group groupId still acknowledges only the person.
+    const mixedId = h.pushId(await h.service.prepare(
+      { phone: PUSHER, reply: h.reply(PUSHER) },
+      { recipients: [{ name: "张三", phone: ZHANG }], groups: [{ name: "销售一部" }], subject: "混合推送", body: "请确认", mode: "ack" },
+    ));
+    rawClick(UNION_PUSHER, cardOf(UNION_PUSHER, mixedId), "确认推送", "prev-mixed", UNION_PUSHER);
+    await h.settle();
+    const gCard = h.groupCards(G1).at(-1)!;
+    const zhangCardBefore = h.store.recipient(mixedId, ZHANG)!.card;
+    h.groupClick(G1, gCard, "已收到", "g1-card", "group-clicker-1");
+    h.groupClick(G2, gCard, "已收到", "g2-card", "stranger-in-g2");
+    h.groupClick(G2, gCard, "已收到", "g2-zhang-card", UNION_ZHANG);
+    await h.settle();
+    expect(h.store.recipient(mixedId, `group:${G1}`)!.clicks).toBe(1);
+    expect(h.store.recipient(mixedId, ZHANG)!.ackedAt).toBeNull();
+    expect(h.store.recipient(mixedId, ZHANG)!.card).toBe(zhangCardBefore);
+    expect(h.store.push(mixedId)!.state).toBe("open");
+    rawClick(UNION_ZHANG, cardOf(UNION_ZHANG, mixedId), "已收到", "z-mixed", "777666555444333222");
+    await h.settle();
+    expect(h.store.recipient(mixedId, ZHANG)!.ackedAt).not.toBeNull();
+    expect(h.store.push(mixedId)!.state).toBe("closed");
+    expect(h.reports).toEqual([]);
+  } finally { await h.close(); }
+});

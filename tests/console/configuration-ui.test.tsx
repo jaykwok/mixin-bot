@@ -584,3 +584,73 @@ test("仅支持 OAuth 且目录省略 apiKey 字段的服务商默认进入账�
     await act(() => render(null, root)); root.remove();
   }
 });
+
+test("ProviderAuthControl：事件流提前断开会主动取消旧登录，且 text 提示允许留空提交而 secret 仍须非空", async () => {
+  const previous = globalThis.fetch, root = document.createElement("div"); document.body.append(root);
+  const responds: any[] = [];
+  const encoder = new TextEncoder();
+  let startCount = 0;
+  let pushSse = (_frame: Record<string, unknown>) => {}, closeSse = () => {};
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    if (url.endsWith("/auth/start")) {
+      startCount++;
+      return Response.json({ status: "pending", id: `auth-${String(startCount).repeat(32)}` });
+    }
+    if (url.includes("/events")) {
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          pushSse = frame => controller.enqueue(encoder.encode(`event: auth\ndata: ${JSON.stringify(frame)}\n\n`));
+          closeSse = () => controller.close();
+          if (startCount === 1) {
+            pushSse({ type: "event", event: { type: "progress", message: "等待授权" } });
+            controller.close();
+          } else {
+            pushSse({ type: "prompt", id: 1, prompt: { type: "text", message: "Leave empty to continue" } });
+          }
+        },
+      }), { headers: { "Content-Type": "text/event-stream; charset=utf-8" } });
+    }
+    if (url.endsWith("/auth/respond")) {
+      responds.push(body);
+      if (body.promptId === 1) {
+        pushSse({ type: "prompt", id: 2, prompt: { type: "secret", message: "Enter token" } });
+      } else if (body.promptId === 2) {
+        pushSse({ type: "done", provider: "amazon-bedrock", authType: "api_key", label: "已保存凭据" });
+        closeSse();
+      }
+      return Response.json({ ok: true });
+    }
+    return Response.json({});
+  }) as typeof fetch;
+  try {
+    const meta = { id: "amazon-bedrock", name: "Amazon Bedrock", apiKey: true, apiKeyLogin: true };
+    await act(() => render(<ProviderAuthControl providerId="amazon-bedrock" meta={meta} legacyModelsKey={false} onChanged={() => {}} />, root));
+
+    // 1. Premature SSE EOF actively cancels the abandoned login ID on the server.
+    button(root, "官方向导").click();
+    await until(() => root.textContent!.includes("登录连接提前结束"));
+    await until(() => responds.some(item => item.id === `auth-${"1".repeat(32)}` && item.cancel === true));
+    button(root, "关闭").click();
+    await until(() => !root.querySelector('[role="dialog"]'));
+
+    // 2. Empty submission is allowed for text prompts, while secret prompts keep the submit button disabled when empty.
+    button(root, "官方向导").click();
+    await until(() => !!root.querySelector<HTMLInputElement>("#auth-prompt-1"));
+    const submitText = button(root, "提交") as HTMLButtonElement;
+    expect(submitText.disabled).toBe(false);
+    submitText.click();
+    await until(() => !!root.querySelector<HTMLInputElement>("#auth-prompt-2"));
+    expect(responds.find(item => item.promptId === 1)).toEqual({ id: `auth-${"2".repeat(32)}`, promptId: 1, value: "" });
+
+    const submitSecret = button(root, "提交") as HTMLButtonElement;
+    expect(submitSecret.disabled).toBe(true);
+    const secretInput = root.querySelector<HTMLInputElement>("#auth-prompt-2")!;
+    await act(() => { secretInput.value = "tok-1"; secretInput.dispatchEvent(new Event("input", { bubbles: true })); });
+    expect((button(root, "提交") as HTMLButtonElement).disabled).toBe(false);
+    button(root, "提交").click();
+    await until(() => root.textContent!.includes("已保存凭据"));
+  } finally {
+    await act(() => render(null, root)); root.remove(); globalThis.fetch = previous;
+  }
+});

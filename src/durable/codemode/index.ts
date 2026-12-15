@@ -32,9 +32,9 @@ import {
   CodemodeSandbox, type CodemodeResult, type CodemodeRun, type CodemodeRunOptions, type CodemodeSandboxBase,
 } from "@earendil-works/pi-codemode";
 import {
-  defineExtension, type Extension, type JsonObject, LiveDoc, type LiveState, NestedCallDoc, type NestedCallState,
-  type NestedToolCall, type NestedToolExecutionResult, type TaskDocToken, type TaskId, type ToolExecutionApi,
-  type ToolExecutionResult, type ToolPark, type ToolRegistration, type Tx,
+  defineExtension, type Extension, type JsonObject, LiveDoc, type LiveState, NestedCallDoc, type NestedCallOptions,
+  type NestedCallState, type NestedToolCall, type NestedToolExecutionResult, type TaskDocToken, type TaskId,
+  type ToolExecutionApi, type ToolExecutionResult, type ToolPark, type ToolRegistration, type Tx,
 } from "@earendil-works/pi-durable";
 import {
   type CodemodeNestedCall, CodemodeStoreDoc, type CodemodeToolDetails,
@@ -196,10 +196,10 @@ class Attempt {
       name: string,
       args: JsonObject,
       callContext: Context,
-      options?: { readonly key?: string; readonly progress?: boolean; readonly wait?: boolean },
+      options?: NestedCallOptions & { readonly wait?: boolean },
     ) => options?.wait === false
       ? this.#executeTool(name, args, callContext, { ...options, wait: false })
-      : this.#executeTool(name, args, callContext, options as { readonly key?: string; readonly progress?: boolean; readonly wait?: true })) as ToolExecutionApi["executeTool"];
+      : this.#executeTool(name, args, callContext, options as NestedCallOptions & { readonly wait?: true })) as ToolExecutionApi["executeTool"];
     this.api = {
       ...base,
       env: this.#env(),
@@ -370,14 +370,14 @@ class Attempt {
     return value;
   }
 
-  #executeTool(name: string, args: JsonObject, context: Context, options?: {
-    readonly key?: string; readonly progress?: boolean; readonly wait?: true;
+  #executeTool(name: string, args: JsonObject, context: Context, options?: NestedCallOptions & {
+    readonly wait?: true;
   }): Promise<NestedToolExecutionResult>;
-  #executeTool(name: string, args: JsonObject, context: Context, options: {
-    readonly key?: string; readonly progress?: boolean; readonly wait: false;
+  #executeTool(name: string, args: JsonObject, context: Context, options: NestedCallOptions & {
+    readonly wait: false;
   }): Promise<NestedToolCall>;
-  async #executeTool(name: string, args: JsonObject, context: Context, options?: {
-    readonly key?: string; readonly progress?: boolean; readonly wait?: boolean;
+  async #executeTool(name: string, args: JsonObject, context: Context, options?: NestedCallOptions & {
+    readonly wait?: boolean;
   }): Promise<NestedToolExecutionResult | NestedToolCall> {
     const key = options?.key ?? "";
     const id = /^c\d+$/.test(key) ? Number(key.slice(1)) : this.#rows.size + 1;
@@ -408,7 +408,7 @@ class Attempt {
       };
     }
     try {
-      return record(await this.base.executeTool(name, args, context, options as { readonly key?: string; readonly progress?: boolean; readonly wait?: true }));
+      return record(await this.base.executeTool(name, args, context, options as NestedCallOptions & { readonly wait?: true }));
     } catch (error) {
       return cancelled(error);
     }

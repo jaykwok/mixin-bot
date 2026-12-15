@@ -297,11 +297,14 @@ export function ProviderAuthControl({
       });
       if (seq === runSeq.current && activeLoginId.current === started.id) {
         activeLoginId.current = null;
-        setLogin(prev => prev && !prev.doneLabel && !prev.error ? { ...prev, progress: "", error: "登录连接提前结束，请重新发起" } : prev);
+        sendCancel(started.id);
+        setLogin(prev => prev && !prev.doneLabel && !prev.error ? { ...prev, progress: "", prompt: null, error: "登录连接提前结束，请重新发起" } : prev);
       }
     } catch (caught) {
       if (seq !== runSeq.current || controller.signal.aborted) return;
+      const staleId = activeLoginId.current;
       activeLoginId.current = null;
+      if (staleId) sendCancel(staleId);
       setLogin(prev => prev ? { ...prev, progress: "", prompt: null, error: errorText(caught) } : prev);
     }
   };
@@ -309,8 +312,9 @@ export function ProviderAuthControl({
   const submitPrompt = async (promptId: number, rawValue: string) => {
     const loginId = login?.id;
     if (!loginId || login.submitting) return;
+    const allowEmpty = login.prompt?.id === promptId && login.prompt.prompt.type === "text";
     const value = rawValue.trim();
-    if (!value) return;
+    if (!value && !allowEmpty) return;
     setLogin(prev => prev && prev.id === loginId ? { ...prev, submitting: true, promptError: "" } : prev);
     try {
       await api("/api/configuration/auth/respond", {
@@ -451,7 +455,7 @@ export function ProviderAuthControl({
                 : <input ref={promptInput} id={`auth-prompt-${login.prompt.id}`} data-autofocus type="text" autoComplete="off" spellcheck={false}
                     placeholder={login.prompt.prompt.placeholder || (login.prompt.prompt.type === "manual_code" ? "粘贴完整回调 URL 或 code" : "")}
                     value={login.reply} onInput={event => setLogin(prev => prev ? { ...prev, reply: event.currentTarget.value, promptError: "" } : prev)} />}
-              <button type="submit" class="btn primary" disabled={login.submitting || !login.reply.trim()}>
+              <button type="submit" class="btn primary" disabled={login.submitting || (login.prompt.prompt.type !== "text" && !login.reply.trim())}>
                 {login.submitting ? "正在提交…" : "提交"}
               </button>
             </div>

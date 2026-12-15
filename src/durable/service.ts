@@ -586,16 +586,23 @@ export class DurableService {
           const { promise: started, resolve: startedDone } = Promise.withResolvers<void>();
           member.starting = started;
           const slowMs = this.#options.slowNoticeMs;
-          let slowReply: ReplyContext | undefined;
-          const slowTimer = slowMs !== undefined && slowMs > 0 && head.cancelled !== true && !this.#slowNotified.has(head.requestId)
-            ? setTimeout(() => {
-              if (!slowReply || this.#closing.signal.aborted || member.gate !== undefined) return;
+          let slowTimer: ReturnType<typeof setTimeout> | undefined;
+          let slowDone = false;
+          const stopSlowNotice = () => {
+            slowDone = true;
+            clearTimeout(slowTimer);
+            slowTimer = undefined;
+          };
+          const armSlowNotice = (reply: ReplyContext | undefined) => {
+            if (slowTimer !== undefined || slowDone || !reply || slowMs === undefined || slowMs <= 0 || head.cancelled === true || this.#slowNotified.has(head.requestId)) return;
+            slowTimer = setTimeout(() => {
+              if (slowDone || this.#closing.signal.aborted || member.gate !== undefined) return;
               if (this.#slowNotified.size >= SEEN_LIMIT) this.#slowNotified.delete(this.#slowNotified.values().next().value!);
               this.#slowNotified.add(head.requestId);
-              this.#track(this.#delivery.notify(slowReply, SLOW_NOTICE));
-            }, slowMs)
-            : undefined;
-          slowTimer?.unref?.();
+              this.#track(this.#delivery.notify(reply, SLOW_NOTICE));
+            }, slowMs);
+            slowTimer.unref?.();
+          };
           try {
             const item = head;
             await this.#delivery.processInboxItem({
@@ -605,20 +612,23 @@ export class DurableService {
               contextWindow: this.#options.selection.model.contextWindow,
               closeout: this.#options.closeout, unanswered: this.#options.unanswered,
               buildInput: (records) => {
-                slowReply = records.requests[item.requestId]?.reply;
+                armSlowNotice(records.requests[item.requestId]?.reply);
                 return buildRequestContent({
                   layout: this.#options.layout, model: this.#options.selection.model,
                   scope: member.scope, phone: member.phone, records, item, signal: this.#closing.signal,
                 });
               },
-              closeItem: (conversationId, requestId, outcome) => this.#close(harness, member, conversationId, requestId, outcome),
+              closeItem: (conversationId, requestId, outcome) => {
+                stopSlowNotice();
+                return this.#close(harness, member, conversationId, requestId, outcome);
+              },
               syncStats: () => this.#maintainer.syncStats(harness, member),
               log: (line) => this.#log(line),
             });
             member.workProgress++;
             member.workerRetry = undefined;
           } finally {
-            clearTimeout(slowTimer);
+            stopSlowNotice();
             if (member.current?.requestId === head.requestId) member.current = undefined;
             this.#attachmentWaits.delete(head.requestId);
             clearRunning(member.scope, member.phone, taskNumber(head.requestId));

@@ -687,6 +687,28 @@ describe("durable service: controls", () => {
       expect(out.sent.filter(item => item.kind === "notice")).toHaveLength(1);
     } finally { await service.close(); }
   });
+
+  test("slowNoticeMs stops before final delivery so slow outbound sending cannot emit a progress notice after the reply", async () => {
+    const { faux, models, model } = fauxModels();
+    const where = place();
+    const out = recordingOutbound();
+    const baseSend = out.outbound.send;
+    const delayed: Outbound = {
+      ...out.outbound,
+      async send(target, message, options) {
+        if (message.msgType === "markdown" && message.content.content.includes("快回答")) await Bun.sleep(220);
+        return baseSend(target, message, options);
+      },
+    };
+    faux.setResponses([() => fauxAssistantMessage("快回答") as AssistantMessage]);
+    const { service } = open(where, models, model, delayed, { slowNoticeMs: 80 });
+    try {
+      await service.admit(out.message(GROUP, ALICE, "快问题"));
+      await until(() => replies(out.sent).length === 1, "delayed reply");
+      await Bun.sleep(120);
+      expect(out.sent.filter(item => item.kind === "notice")).toEqual([]);
+    } finally { await service.close(); }
+  });
 });
 
 describe("durable service: watchdog", () => {
