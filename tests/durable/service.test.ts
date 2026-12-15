@@ -696,17 +696,24 @@ describe("durable service: controls", () => {
     const delayed: Outbound = {
       ...out.outbound,
       async send(target, message, options) {
-        if (message.msgType === "markdown" && message.content.content.includes("快回答")) await Bun.sleep(220);
+        if (message.msgType === "markdown" && message.content.content.includes("快回答")) await Bun.sleep(650);
         return baseSend(target, message, options);
       },
     };
-    faux.setResponses([() => fauxAssistantMessage("快回答") as AssistantMessage]);
-    const { service } = open(where, models, model, delayed, { slowNoticeMs: 80 });
+    faux.setResponses([
+      () => fauxAssistantMessage("热身") as AssistantMessage,
+      () => fauxAssistantMessage("快回答") as AssistantMessage,
+    ]);
+    const { service } = open(where, models, model, delayed, { slowNoticeMs: 400 });
     try {
-      await service.admit(out.message(GROUP, ALICE, "快问题"));
-      await until(() => replies(out.sent).length === 1, "delayed reply");
+      // Warm up space/conversation open first so cold SQLite setup on slow CI runners is outside the slowNoticeMs budget.
+      await service.admit(out.message(GROUP, ALICE, "热身问题"));
+      await until(() => replies(out.sent).length === 1, "warmup reply");
+      const second = out.message(GROUP, ALICE, "快问题");
+      await service.admit(second);
+      await until(() => replies(out.sent).length === 2, "delayed reply");
       await Bun.sleep(120);
-      expect(out.sent.filter(item => item.kind === "notice")).toEqual([]);
+      expect(out.sent.filter(item => item.kind === "notice" && item.msgUid === second.reply.msgUid)).toEqual([]);
     } finally { await service.close(); }
   });
 });
