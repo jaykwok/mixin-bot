@@ -6,6 +6,7 @@ import { recoverWindowsTask } from "./windows-task.ts";
 import { MaintenanceRecord } from "./maintenance-record.ts";
 import { createServiceHost, type Platform } from "./service-host.ts";
 import { MaintenanceRefused } from "./maintenance.ts";
+import { confirmRunningReady } from "./readiness.ts";
 import type { OpsResult } from "./result.ts";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -83,7 +84,7 @@ export async function recoverMaintenance(options: MaintenanceHostOptions): Promi
               await store!.checkpoint({ ...checkpoint, phase: "starting" });
               if (after.state !== "running") await host.start();
               if (!await host.waitReady()) throw new Error("恢复已请求启动，实例身份与就绪检查未通过；再次运行 maintenance-recover");
-              after = await host.inspect();
+              after = await confirmRunningReady(() => host.inspect(), facts => facts.identity === original.identity && facts.state === "running");
               if (after.identity !== original.identity || after.state !== "running" || !after.ready) throw new Error("恢复后的运行状态无法确认");
             } else if (after.state === "running") { await host.stop(); after = await host.inspect(); }
           } else if (after.state === "running") throw new MaintenanceRefused("维护前停止的实例现在在运行，未擅自修改状态");

@@ -157,6 +157,19 @@ test("共用维护核心：阶段不能落盘就不执行对应写入，收尾�
   }
 });
 
+test("共用维护核心：完成后的最终状态检查遇到运行中实例偶发未就绪会复核通过", async () => {
+  const f = fixture();
+  const baseInspect = f.host.inspect;
+  let finalMisses = 0;
+  f.host.inspect = async () => {
+    const facts = await baseInspect();
+    if (f.events.includes("complete") && ++finalMisses === 1) return { ...facts, ready: false };
+    return facts;
+  };
+  expect(await f.run()).toMatchObject({ outcome: "success", exitCode: 0, finalState: "running" });
+  expect(finalMisses).toBe(2);
+});
+
 test("共用结果协议：未知版本、不同动作、不完整值和矛盾退出码均拒绝，不猜测成功", () => {
   const good: OpsResult = { protocol: "mixin-ops", version: 1, command: "stop", outcome: "success", wasRunning: true, finalState: "stopped", exitCode: 0, message: "已停止" };
   expect(readOpsResult(good, "stop", 0)).toEqual(good);

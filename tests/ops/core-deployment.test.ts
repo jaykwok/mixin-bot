@@ -331,3 +331,63 @@ test("新事务发布：名称已被占用时拒绝且不动原有内容；发�
     expect(value.results).toEqual([value.result]);
   } finally { await f.cleanup(); }
 }, 60_000);
+
+test("就绪后二次复核遇到同角色运行中实例偶发未就绪会复核通过；若已停机仍立即失败", async () => {
+  const transient = fixture();
+  const baseInspect = transient.host.inspect;
+  let postReadyProbes = 0;
+  transient.host.inspect = async () => {
+    const facts = await baseInspect();
+    if (transient.events.includes("ready:candidate") && ++postReadyProbes === 1) return { ...facts, ready: false };
+    return facts;
+  };
+  expect(await transient.run()).toMatchObject({ outcome: "success", finalState: "running" });
+  expect(postReadyProbes).toBeGreaterThanOrEqual(2);
+
+  const crashed = fixture();
+  const crashInspect = crashed.host.inspect;
+  let crashProbes = 0;
+  crashed.host.inspect = async () => {
+    const facts = await crashInspect();
+    if (crashed.events.includes("ready:candidate") && !crashed.events.includes("publish-target")) {
+      crashProbes++;
+      return { ...facts, state: "stopped", ready: false };
+    }
+    return facts;
+  };
+  const crashStart = performance.now();
+  expect(await crashed.run()).toMatchObject({ outcome: "failed", finalState: "stopped", message: "就绪检查后实例状态已变化，不能报告运行中" });
+  // One probe in confirmRunningReady (no retry on stopped state) plus one in finally for finalState reporting.
+  expect(crashProbes).toBe(2);
+  expect(performance.now() - crashStart).toBeLessThan(300);
+
+  // Final post-publish-target inspect (3rd check) also tolerates a transient ready: false while the candidate stays running.
+  const finalJitter = fixture();
+  const finalBase = finalJitter.host.inspect;
+  let finalMisses = 0;
+  finalJitter.host.inspect = async () => {
+    const facts = await finalBase();
+    if (finalJitter.events.includes("publish-target") && ++finalMisses === 1) return { ...facts, ready: false };
+    return facts;
+  };
+  expect(await finalJitter.run()).toMatchObject({ outcome: "success", finalState: "running" });
+  expect(finalMisses).toBe(2);
+
+  // Resume on an already-running committed candidate tolerates a single transient ready: false without restarting it.
+  const resumeJitter = fixture();
+  resumeJitter.request.command = "resume";
+  resumeJitter.facts.role = "candidate";
+  resumeJitter.facts.state = "running";
+  resumeJitter.facts.ready = true;
+  resumeJitter.phase("committed");
+  resumeJitter.saved({ version: 1, snapshot: resumeJitter.request.snapshot, runtime: resumeJitter.request.runtime, direction: "forward", step: "start-candidate" });
+  const resumeBase = resumeJitter.host.inspect;
+  let beforeMisses = 0;
+  resumeJitter.host.inspect = async () => {
+    const facts = await resumeBase();
+    if (++beforeMisses === 1) return { ...facts, ready: false };
+    return facts;
+  };
+  expect(await resumeJitter.run()).toMatchObject({ outcome: "success", finalState: "running" });
+  expect(resumeJitter.events).not.toContain("start-candidate");
+});

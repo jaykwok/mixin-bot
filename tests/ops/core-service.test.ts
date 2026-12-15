@@ -68,6 +68,15 @@ test("Windows 修复：已就绪时不重启；未就绪或已停止时与重启
   const stopped = fixture(); stopped.facts.state = "stopped"; stopped.facts.ready = false;
   expect(await stopped.run("repair")).toMatchObject({ outcome: "success", wasRunning: false, finalState: "running" });
   expect(stopped.events).toEqual(["lock", "verify", "assess:service", "assess:service", "start", "ready", "finish:success", "unlock"]);
+  const transient = fixture();
+  const baseInspect = transient.host.inspect;
+  let probes = 0;
+  transient.host.inspect = async () => {
+    const facts = await baseInspect();
+    return ++probes === 1 ? { ...facts, ready: false } : facts;
+  };
+  expect(await transient.run("repair")).toMatchObject({ command: "repair", outcome: "success", exitCode: 0, wasRunning: true, finalState: "running" });
+  expect(transient.events).toEqual(["lock", "verify", "assess:service", "finish:success", "unlock"]);
 });
 
 test("重启或修复时停止失败、取消、身份变化、第二次维护判断失败或结果落盘失败不报告成功", async () => {

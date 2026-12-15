@@ -1,4 +1,5 @@
 import { MaintenanceRefused, type MaintenanceHost, type ServiceFacts } from "./maintenance.ts";
+import { confirmRunningReady } from "./readiness.ts";
 import type { OpsResult } from "./result.ts";
 
 export type ServiceAction = "start" | "stop" | "restart" | "repair";
@@ -38,9 +39,16 @@ export async function runServiceCommand(action: ServiceAction, host: ServiceCont
           await host.assess("service");
         }
         signal?.throwIfAborted();
-        if (action === "repair" && original.state === "running" && original.ready) {
-          result = { ...result, outcome: "success", exitCode: 0, finalState: "running", message: "本机实例已就绪，没有需要修复的项（未重启）" };
-          return await settle();
+        if (action === "repair" && original.state === "running") {
+          if (!original.ready) {
+            await Bun.sleep(500);
+            signal?.throwIfAborted();
+            original = await inspectSame();
+          }
+          if (original.state === "running" && original.ready) {
+            result = { ...result, outcome: "success", exitCode: 0, finalState: "running", message: "本机实例已就绪，没有需要修复的项（未重启）" };
+            return await settle();
+          }
         }
         if (action !== "start" && (original.state === "running" || action === "stop" && original.state === "unsupported")) {
           mutated = true; await host.stop();
@@ -56,7 +64,10 @@ export async function runServiceCommand(action: ServiceAction, host: ServiceCont
           if (!(await host.waitReady())) throw new Error("已请求启动，实例身份与就绪检查尚未通过");
           signal?.throwIfAborted();
         }
-        const final = await inspectSame(); result.finalState = stateOf(final);
+        const final = action === "stop"
+          ? await inspectSame()
+          : await confirmRunningReady(inspectSame, facts => facts.state === "running", { signal });
+        result.finalState = stateOf(final);
         if (result.finalState !== (action === "stop" ? "stopped" : "running")) throw new Error("最终运行状态与请求不一致");
         result = { ...result, outcome: "success", exitCode: 0, message: action === "stop" ? "机器人已停止" : "机器人运行中（实例身份与就绪检查通过）" };
       } catch (error) {

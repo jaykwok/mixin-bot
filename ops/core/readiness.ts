@@ -39,9 +39,30 @@ async function readyHealth(project: string, deadlineMs: number): Promise<Record<
   });
 }
 
-export async function serviceReady(project: string, deadlineMs = 2500, expected: { verification?: boolean; build?: string } = {}): Promise<boolean> {
+export async function serviceReady(project: string, deadlineMs = 5000, expected: { verification?: boolean; build?: string } = {}): Promise<boolean> {
   const body = await readyHealth(project, deadlineMs);
   return !!body && (expected.verification ? body.verificationOnly === true : !body.verificationOnly) && (expected.build === undefined || body.build === expected.build);
+}
+
+/**
+ * Re-confirms that an instance is still running and ready right after `waitReady()` succeeded.
+ * Stopped instances or changed roles/identities fail immediately; only a transient `/health` miss while the same
+ * instance is still running gets brief re-probes so startup I/O or host jitter cannot strand a committed operation.
+ */
+export async function confirmRunningReady<T extends { state: string; ready: boolean }>(
+  inspect: () => Promise<T>,
+  stillSameRunning: (facts: T) => boolean,
+  options: { retries?: number; delayMs?: number; signal?: AbortSignal } = {},
+): Promise<T> {
+  const retries = options.retries ?? 2, delayMs = options.delayMs ?? 500;
+  let facts = await inspect();
+  for (let attempt = 0; attempt < retries && stillSameRunning(facts) && !facts.ready; attempt++) {
+    options.signal?.throwIfAborted();
+    await Bun.sleep(delayMs);
+    options.signal?.throwIfAborted();
+    facts = await inspect();
+  }
+  return facts;
 }
 
 /**

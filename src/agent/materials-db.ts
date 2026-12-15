@@ -14,6 +14,18 @@ const PLAIN_REBUILD_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const PLAIN_REBUILD_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
 const CHUNK_TARGET_LINES = 40;
 const CHUNK_TARGET_CHARS = 2000;
+const TOKENIZE_SLICE_MS = 15;
+const PURGE_BATCH_SIZE = 32;
+const UPSERT_BATCH_SIZE = 200;
+const SQLITE_BUSY_TIMEOUT_MS = 150;
+const ASYNC_LOCK_RETRIES = 4;
+
+const yieldEventLoop = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+interface PreparedDocumentChunks {
+  pathTokens: string;
+  rows: { chunk: TextChunk; headingTokens: string; tokens: string }[];
+}
 
 export const PLAIN_TEXT_EXTENSIONS = new Set([
   ".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".log", ".yaml", ".yml", ".ini", ".rst",
@@ -278,7 +290,7 @@ function removeDbFiles(dbPath: string): void {
 }
 
 function verifyDbReadable(db: Database): void {
-  db.exec("PRAGMA busy_timeout = 3000;");
+  db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};`);
   const hasFiles = !!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'files'").get();
   const version = (db.query("PRAGMA user_version").get() as { user_version: number } | null)?.user_version ?? 0;
   if (version !== SCHEMA_VERSION || !hasFiles) {
@@ -289,7 +301,7 @@ function verifyDbReadable(db: Database): void {
 }
 
 function initializeDb(db: Database): void {
-  db.exec("PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+  db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;`);
   const hasFiles = !!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'files'").get();
   const version = (db.query("PRAGMA user_version").get() as { user_version: number } | null)?.user_version ?? 0;
   if (!hasFiles && version === 0) {
@@ -367,7 +379,7 @@ function isCorruptionOrSchemaError(error: unknown): boolean {
     || /materials\.sqlite schema mismatch|SQLITE_CORRUPT|SQLITE_NOTADB|database disk image is malformed|file is not a database|malformed database schema|vtable constructor failed/i.test(message);
 }
 
-function withMaterialsDb<T>(indexPath: string, work: (db: Database) => T, fallback: T, create = true): T {
+function withMaterialsDb<T>(indexPath: string, work: (db: Database) => T, fallback: T, create = true, throwOnLock = false): T {
   const dbPath = materialsDbPath(indexPath);
   const parent = dirname(dbPath);
   if (!existsSync(parent)) return fallback;
@@ -400,11 +412,9 @@ function withMaterialsDb<T>(indexPath: string, work: (db: Database) => T, fallba
       try { db?.close(); } catch { /* ignore */ }
       db = undefined;
       if (isTransientLockError(error)) {
-        if (attempt === 1) {
-          log.warn(`资料检索库暂时忙，跳过本次读写 (${dbPath}): ${String(error)}`);
-          return fallback;
-        }
-        continue;
+        if (throwOnLock) throw error;
+        log.warn(`资料检索库暂时忙，跳过本次读写 (${dbPath}): ${String(error)}`);
+        return fallback;
       }
       if (!isCorruptionOrSchemaError(error) || attempt === 1) {
         log.warn(`资料检索库读写跳过 (${dbPath}): ${String(error)}`);
@@ -419,14 +429,58 @@ function withMaterialsDb<T>(indexPath: string, work: (db: Database) => T, fallba
   return fallback;
 }
 
-function replaceDocumentChunks(
+async function withMaterialsDbAsync<T>(
+  indexPath: string,
+  work: (db: Database) => T,
+  fallback: T,
+  signal?: AbortSignal,
+): Promise<T> {
+  for (let attempt = 0; attempt <= ASYNC_LOCK_RETRIES; attempt++) {
+    if (signal?.aborted || application.signal.aborted) return fallback;
+    try {
+      return withMaterialsDb(indexPath, work, fallback, true, true);
+    } catch (error) {
+      if (!isTransientLockError(error) || attempt === ASYNC_LOCK_RETRIES) {
+        log.warn(`资料检索库暂时忙，跳过本次读写 (${materialsDbPath(indexPath)}): ${String(error)}`);
+        return fallback;
+      }
+      await new Promise<void>(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+    }
+  }
+  return fallback;
+}
+
+async function prepareDocumentChunksAsync(
+  relPath: string,
+  content: string,
+  signal?: AbortSignal,
+): Promise<PreparedDocumentChunks> {
+  const { chunks } = parseTextUnits(content);
+  const pathTokens = tokenizeForFts(relPath);
+  const rows: PreparedDocumentChunks["rows"] = [];
+  let sliceStart = performance.now();
+  for (const chunk of chunks) {
+    if (performance.now() - sliceStart >= TOKENIZE_SLICE_MS) {
+      await yieldEventLoop();
+      signal?.throwIfAborted();
+      sliceStart = performance.now();
+    }
+    const tokens = tokenizeForFts(chunk.body);
+    const headingTokens = tokenizeForFts(chunk.heading);
+    if (!tokens && !headingTokens && !pathTokens) continue;
+    rows.push({ chunk, headingTokens, tokens });
+  }
+  return { pathTokens, rows };
+}
+
+function writePreparedDocumentChunks(
   db: Database,
   relPath: string,
   kind: "plain" | "extracted",
   size: number,
   mtimeMs: number,
   textHash: string,
-  content: string,
+  prepared: PreparedDocumentChunks,
 ): void {
   const existing = db.query(
     "SELECT kind, size, mtime_ms, text_hash FROM indexed_sources WHERE rel_path = ?"
@@ -438,8 +492,6 @@ function replaceDocumentChunks(
   db.query("DELETE FROM chunks_fts WHERE rowid IN (SELECT id FROM chunks WHERE rel_path = ?)").run(relPath);
   db.query("DELETE FROM chunks WHERE rel_path = ?").run(relPath);
 
-  const { chunks } = parseTextUnits(content);
-  const pathTokens = tokenizeForFts(relPath);
   const insertChunk = db.query(
     "INSERT INTO chunks (rel_path, unit, heading, start_line, end_line, body) VALUES (?, ?, ?, ?, ?, ?)"
   );
@@ -447,12 +499,9 @@ function replaceDocumentChunks(
     "INSERT INTO chunks_fts (rowid, rel_path, heading, tokens) VALUES (?, ?, ?, ?)"
   );
 
-  for (const chunk of chunks) {
-    const tokens = tokenizeForFts(chunk.body);
-    const headingTokens = tokenizeForFts(chunk.heading);
-    if (!tokens && !headingTokens && !pathTokens) continue;
+  for (const { chunk, headingTokens, tokens } of prepared.rows) {
     const info = insertChunk.run(relPath, chunk.unit, chunk.heading, chunk.startLine, chunk.endLine, chunk.body);
-    insertFts.run(Number(info.lastInsertRowid), pathTokens, headingTokens, tokens);
+    insertFts.run(Number(info.lastInsertRowid), prepared.pathTokens, headingTokens, tokens);
   }
 
   db.query(
@@ -507,92 +556,125 @@ export function hasMaterialsDbSynced(indexPath: string, expectedFiles: number): 
 /**
  * Synchronizes scanned workspace file entries into `materials.sqlite`, purges deleted/ignored files,
  * and incrementally indexes modified plain-text files within a bounded per-rebuild budget.
+ * Tokenization and SQLite writes run in small cooperative batches so `/health`, Stream heartbeats,
+ * and interactive messages are never stalled by large workspace refreshes.
  */
 export async function syncMaterialsIndexDb(
   workspaceDir: string,
   indexPath: string,
   entries: readonly FileEntry[],
 ): Promise<void> {
-  const plainToRead = withMaterialsDb(indexPath, db => {
+  const snapshot = await withMaterialsDbAsync(indexPath, db => {
     const existingRows = db.query("SELECT rel_path, size, mtime_ms, ext FROM files").all() as {
       rel_path: string;
       size: number;
       mtime_ms: number;
       ext: string;
     }[];
-    const existing = new Map(existingRows.map(row => [row.rel_path, row]));
-    const currentPaths = new Set<string>();
-    const changed: { entry: FileEntry; ext: string }[] = [];
-    for (const entry of entries) {
-      currentPaths.add(entry.path);
-      const ext = extname(entry.path).toLowerCase();
-      const prev = existing.get(entry.path);
-      if (!prev || prev.size !== entry.size || prev.mtime_ms !== entry.mtime || prev.ext !== ext) {
-        changed.push({ entry, ext });
-      }
-    }
-    const removed: string[] = [];
-    for (const row of existingRows) {
-      if (!currentPaths.has(row.rel_path)) removed.push(row.rel_path);
-    }
+    const indexedRows = db.query("SELECT rel_path, size, mtime_ms FROM indexed_sources WHERE kind = 'plain'").all() as {
+      rel_path: string;
+      size: number;
+      mtime_ms: number;
+    }[];
+    return { existingRows, indexedRows };
+  }, null as {
+    existingRows: { rel_path: string; size: number; mtime_ms: number; ext: string }[];
+    indexedRows: { rel_path: string; size: number; mtime_ms: number }[];
+  } | null);
+  if (!snapshot) return;
 
-    if (removed.length > 0 || changed.length > 0) {
+  const existing = new Map(snapshot.existingRows.map(row => [row.rel_path, row]));
+  const currentPaths = new Set<string>();
+  const changed: { entry: FileEntry; ext: string }[] = [];
+  for (const entry of entries) {
+    currentPaths.add(entry.path);
+    const ext = extname(entry.path).toLowerCase();
+    const prev = existing.get(entry.path);
+    if (!prev || prev.size !== entry.size || prev.mtime_ms !== entry.mtime || prev.ext !== ext) {
+      changed.push({ entry, ext });
+    }
+  }
+  const removed: string[] = [];
+  for (const row of snapshot.existingRows) {
+    if (!currentPaths.has(row.rel_path)) removed.push(row.rel_path);
+  }
+
+  for (let i = 0; i < removed.length; i += PURGE_BATCH_SIZE) {
+    if (application.signal.aborted) return;
+    const batch = removed.slice(i, i + PURGE_BATCH_SIZE);
+    await withMaterialsDbAsync(indexPath, db => {
       db.transaction(() => {
-        for (const relPath of removed) purgeRelPath(db, relPath);
+        for (const relPath of batch) purgeRelPath(db, relPath);
+      })();
+    }, undefined);
+    if (i + PURGE_BATCH_SIZE < removed.length || changed.length > 0) await yieldEventLoop();
+  }
+
+  for (let i = 0; i < changed.length; i += UPSERT_BATCH_SIZE) {
+    if (application.signal.aborted) return;
+    const batch = changed.slice(i, i + UPSERT_BATCH_SIZE);
+    await withMaterialsDbAsync(indexPath, db => {
+      db.transaction(() => {
         const upsertFile = db.query(
           "INSERT OR REPLACE INTO files (rel_path, size, mtime_ms, ext) VALUES (?, ?, ?, ?)"
         );
-        for (const { entry, ext } of changed) {
+        for (const { entry, ext } of batch) {
           upsertFile.run(entry.path, entry.size, entry.mtime, ext);
         }
       })();
-    }
+    }, undefined);
+    if (i + UPSERT_BATCH_SIZE < changed.length) await yieldEventLoop();
+  }
 
-    const toIndex: FileEntry[] = [];
-    const getIndexed = db.query(
-      "SELECT size, mtime_ms FROM indexed_sources WHERE rel_path = ? AND kind = 'plain'"
-    );
-    let budgetedBytes = 0;
-    const newestFirst = [...entries].sort((a, b) => b.mtime - a.mtime);
-    for (const entry of newestFirst) {
-      const ext = extname(entry.path).toLowerCase();
-      if (!PLAIN_TEXT_EXTENSIONS.has(ext) || entry.size > PLAIN_REBUILD_MAX_FILE_BYTES) continue;
-      const indexed = getIndexed.get(entry.path) as { size: number; mtime_ms: number } | null;
-      if (indexed && indexed.size === entry.size && indexed.mtime_ms === entry.mtime) continue;
-      if (toIndex.length >= PLAIN_REBUILD_MAX_FILES || budgetedBytes + entry.size > PLAIN_REBUILD_MAX_TOTAL_BYTES) continue;
-      toIndex.push(entry);
-      budgetedBytes += entry.size;
-    }
-    return toIndex;
-  }, [] as FileEntry[]);
+  const indexedMap = new Map(snapshot.indexedRows.map(row => [row.rel_path, row]));
+  const plainToRead: FileEntry[] = [];
+  let budgetedBytes = 0;
+  const newestFirst = [...entries].sort((a, b) => b.mtime - a.mtime);
+  for (const entry of newestFirst) {
+    const ext = extname(entry.path).toLowerCase();
+    if (!PLAIN_TEXT_EXTENSIONS.has(ext) || entry.size > PLAIN_REBUILD_MAX_FILE_BYTES) continue;
+    const indexed = indexedMap.get(entry.path);
+    if (indexed && indexed.size === entry.size && indexed.mtime_ms === entry.mtime) continue;
+    if (plainToRead.length >= PLAIN_REBUILD_MAX_FILES || budgetedBytes + entry.size > PLAIN_REBUILD_MAX_TOTAL_BYTES) continue;
+    plainToRead.push(entry);
+    budgetedBytes += entry.size;
+  }
 
   if (plainToRead.length === 0) return;
-  const loaded: { entry: FileEntry; content: string; hash: string }[] = [];
   const root = resolve(workspaceDir);
   for (const entry of plainToRead) {
     if (application.signal.aborted) return;
     const content = await readBoundedPlainFile(join(root, entry.path), PLAIN_REBUILD_MAX_FILE_BYTES);
-    if (content === null) continue;
+    if (content === null || application.signal.aborted) continue;
     const hash = createHash("sha256").update(content).digest("hex");
-    loaded.push({ entry, content, hash });
+    let prepared: PreparedDocumentChunks;
+    try {
+      prepared = await prepareDocumentChunksAsync(entry.path, content, application.signal);
+    } catch {
+      if (application.signal.aborted) return;
+      continue;
+    }
+    if (application.signal.aborted) return;
+    await withMaterialsDbAsync(indexPath, db => {
+      db.transaction(() => {
+        writePreparedDocumentChunks(db, entry.path, "plain", entry.size, entry.mtime, hash, prepared);
+      })();
+    }, undefined);
+    await yieldEventLoop();
   }
-  if (loaded.length === 0) return;
-
-  withMaterialsDb(indexPath, db => {
-    db.transaction(() => {
-      for (const { entry, content, hash } of loaded) {
-        replaceDocumentChunks(db, entry.path, "plain", entry.size, entry.mtime, hash, content);
-      }
-    })();
-  }, undefined);
 }
 
-export function recordExtractionInDb(
+export async function recordExtractionInDb(
   indexPath: string,
   record: ExtractionRecord,
   textContent?: string,
-): void {
-  withMaterialsDb(indexPath, db => {
+  signal?: AbortSignal,
+): Promise<void> {
+  const prepared = textContent !== undefined
+    ? await prepareDocumentChunksAsync(record.relPath, textContent, signal)
+    : undefined;
+  signal?.throwIfAborted();
+  await withMaterialsDbAsync(indexPath, db => {
     db.transaction(() => {
       db.query(
         `INSERT OR REPLACE INTO extractions (
@@ -612,11 +694,11 @@ export function recordExtractionInDb(
         record.truncated ? 1 : 0,
       );
       db.query("INSERT OR REPLACE INTO extraction_stamps (rel_path, stamp) VALUES (?, ?)").run(record.relPath, record.stamp);
-      if (textContent !== undefined) {
-        replaceDocumentChunks(db, record.relPath, "extracted", record.size, record.mtimeMs, record.textHash, textContent);
+      if (prepared !== undefined) {
+        writePreparedDocumentChunks(db, record.relPath, "extracted", record.size, record.mtimeMs, record.textHash, prepared);
       }
     })();
-  }, undefined);
+  }, undefined, signal);
 }
 
 export function loadExtractionsMap(indexPath: string): Map<string, ExtractionRecord> {
@@ -732,15 +814,29 @@ export function loadIndexedSourceStamps(indexPath: string): Map<string, IndexedS
   }, new Map<string, IndexedSourceStamp>(), false);
 }
 
-export function indexContentsInDb(indexPath: string, items: readonly ContentIndexItem[]): void {
+export async function indexContentsInDb(
+  indexPath: string,
+  items: readonly ContentIndexItem[],
+  signal?: AbortSignal,
+): Promise<void> {
   if (items.length === 0) return;
-  withMaterialsDb(indexPath, db => {
-    db.transaction(() => {
-      for (const item of items) {
-        replaceDocumentChunks(db, item.relPath, item.kind, item.size, item.mtimeMs, item.textHash, item.content);
-      }
-    })();
-  }, undefined);
+  for (const item of items) {
+    if (signal?.aborted || application.signal.aborted) return;
+    let prepared: PreparedDocumentChunks;
+    try {
+      prepared = await prepareDocumentChunksAsync(item.relPath, item.content, signal ?? application.signal);
+    } catch {
+      if (signal?.aborted || application.signal.aborted) return;
+      continue;
+    }
+    if (signal?.aborted || application.signal.aborted) return;
+    await withMaterialsDbAsync(indexPath, db => {
+      db.transaction(() => {
+        writePreparedDocumentChunks(db, item.relPath, item.kind, item.size, item.mtimeMs, item.textHash, prepared);
+      })();
+    }, undefined, signal);
+    await yieldEventLoop();
+  }
 }
 
 function recencyScore(mtimeMs: number, now: number): number {

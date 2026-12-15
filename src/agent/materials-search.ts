@@ -297,11 +297,11 @@ export function materialsTools(ignorePath: string): MemberToolSpec[] {
       const indexedStamps = loadIndexedSourceStamps(options.indexPath);
       const pendingIndex: ContentIndexItem[] = [];
       let pendingIndexBytes = 0;
-      const flushPendingIndex = () => {
+      const flushPendingIndex = async () => {
         if (!pendingIndex.length) return;
         const batch = pendingIndex.splice(0, pendingIndex.length);
         pendingIndexBytes = 0;
-        indexContentsInDb(options.indexPath, batch);
+        await indexContentsInDb(options.indexPath, batch, callerSignal);
       };
 
       try {
@@ -427,7 +427,7 @@ export function materialsTools(ignorePath: string): MemberToolSpec[] {
                 pendingIndex.push({ relPath: entry.path, kind, size: link.size, mtimeMs: link.mtimeMs, textHash, content });
                 indexedStamps.set(entry.path, { kind, size: link.size, mtimeMs: link.mtimeMs });
                 pendingIndexBytes += content.length;
-                if (pendingIndexBytes >= 8 * 1024 * 1024) flushPendingIndex();
+                if (pendingIndexBytes >= 1024 * 1024) await flushPendingIndex();
               }
             }
             const lines = content.split(/\r?\n/);
@@ -509,7 +509,7 @@ export function materialsTools(ignorePath: string): MemberToolSpec[] {
         if (!budget.aborted) throw error;
         incomplete = true;
       } finally {
-        if (!callerSignal?.aborted) flushPendingIndex();
+        if (!callerSignal?.aborted) await flushPendingIndex();
       }
       const value = {
         hits,

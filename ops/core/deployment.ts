@@ -1,6 +1,7 @@
 // Shared execution policy for an already published deployment snapshot. Platform adapters perform individual effects;
 // they do not choose rollback/startup order. Preflight and snapshot creation happen before this executor is entered.
 import { MaintenanceRefused } from "./maintenance.ts";
+import { confirmRunningReady } from "./readiness.ts";
 import type { OpsResult } from "./result.ts";
 import type { DeploymentState } from "./deployment-state.ts";
 import { serializeTransactionRecord, TRANSACTION_NAME } from "./transaction-record.ts";
@@ -97,7 +98,9 @@ export async function runDeployment(request: DeploymentRequest, host: Deployment
         if ((await inspect()).state === "running") throw new Error("停止请求结束后实例仍在运行，未继续改动数据");
       };
       const ready = async (role: "candidate" | "original", running: boolean, cancellation?: AbortSignal) => {
-        const before = await inspect();
+        const before = running
+          ? await confirmRunningReady(inspect, facts => facts.role === role && facts.state === "running", { retries: 1, signal: cancellation })
+          : await inspect();
         if (before.role !== role && !(role === "original" && !running && before.role === "absent")) throw new Error("恢复的实例不是记录的目标身份");
         if (!running) {
           if (before.state === "running") throw new Error("实例意外运行，不能报告保持停止");
@@ -108,7 +111,7 @@ export async function runDeployment(request: DeploymentRequest, host: Deployment
         // retries until this step's checkpoint is saved, so start it again under the checkpoint (the platform restarts it).
         if (before.state !== "running" || !before.ready) await step(role === "candidate" ? "start-candidate" : "start-original", cancellation);
         if (!await host.waitReady(role, cancellation)) throw new Error("已请求启动，实例身份与就绪检查尚未通过");
-        const after = await inspect();
+        const after = await confirmRunningReady(inspect, facts => facts.role === role && facts.state === "running", { signal: cancellation });
         if (after.role !== role || after.state !== "running" || !after.ready) throw new Error("就绪检查后实例状态已变化，不能报告运行中");
       };
       const rollback = async (restored = false, automatic = false) => {
@@ -188,12 +191,17 @@ export async function runDeployment(request: DeploymentRequest, host: Deployment
         }
       }
       try {
-        const facts = await inspect(); result.finalState = finalState(facts);
+        const expectedRunning = completion
+          ? (completion === "forward" ? initial!.operation === "deploy" || result.wasRunning : result.wasRunning)
+          : false;
+        const expectedRole = completion === "forward" ? "candidate" : "original";
+        const facts = completion && expectedRunning
+          ? await confirmRunningReady(inspect, current => current.role === expectedRole && current.state === "running")
+          : await inspect();
+        result.finalState = finalState(facts);
         // Stopped before the transaction was read: nothing changed, so the instance is still as this run found it.
         if (!initial) result.wasRunning = facts.state === "running";
         if (completion) {
-          const expectedRunning = completion === "forward" ? initial!.operation === "deploy" || result.wasRunning : result.wasRunning;
-          const expectedRole = completion === "forward" ? "candidate" : "original";
           if (expectedRunning ? facts.state !== "running" || !facts.ready || facts.role !== expectedRole : facts.state === "running")
             throw new Error("最终运行状态不符，事务已保留");
         }

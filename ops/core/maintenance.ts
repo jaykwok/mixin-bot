@@ -2,6 +2,7 @@
 import type { MaintenanceIntent } from "../../src/core/maintenance-state.ts";
 import type { MaintenanceCheckpoint, MaintenanceRequest, ServiceFacts } from "../../src/core/ops-maintenance-state.ts";
 import type { OpsResult } from "./result.ts";
+import { confirmRunningReady } from "./readiness.ts";
 
 export type { MaintenanceCheckpoint, MaintenanceRequest, ServiceFacts };
 
@@ -93,7 +94,7 @@ export async function runMaintenance(request: MaintenanceRequest, host: Maintena
         await inspectSame(); await host.assess("service"); await checkpoint("starting");
         await host.start();
         if (!(await host.waitReady())) throw new Error("已请求启动，实例身份与就绪检查尚未通过");
-        const after = await inspectSame();
+        const after = await confirmRunningReady(inspectSame, facts => facts.state === "running");
         if (after.state !== "running" || !after.ready) throw new Error("就绪检查后实例状态已变化，不能报告运行中");
         if (actionStarted && !recovered) await work.started?.();
       };
@@ -134,7 +135,12 @@ export async function runMaintenance(request: MaintenanceRequest, host: Maintena
       try {
         // Before any change the instance is only described: identity checks guard the one this run touched, and a refusal
         // or early failure keeps its own reason when the final read does not succeed.
-        const facts = mutated ? await inspectSame() : await host.inspect(); result.finalState = finalState(facts);
+        const facts = !mutated
+          ? await host.inspect()
+          : result.exitCode === 0 && result.wasRunning
+            ? await confirmRunningReady(inspectSame, current => current.state === "running")
+            : await inspectSame();
+        result.finalState = finalState(facts);
         if (result.exitCode === 0 && (result.finalState === "unknown" || (result.wasRunning
           ? result.finalState !== "running" : facts.state === "running"))) fail(new Error("最终运行状态与维护前不一致，不能报告成功"));
       } catch (error) { result.finalState = "unknown"; if (mutated || result.exitCode === 0) fail(error); }

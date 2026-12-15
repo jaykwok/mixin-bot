@@ -1,7 +1,7 @@
 // 应用共享资料清单写在 workspace 之外，避免被外部同步覆盖。
 // 提示词只提供资料检索入口；概览和正文按需检索，不随扫描结果改变缓存前缀。
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, readdir, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, readFile, readdir, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, extname, join, resolve } from "node:path";
 import { formatSize } from "@earendil-works/pi-coding-agent";
@@ -344,26 +344,30 @@ function scheduleBackgroundPreExtract(options: EnsureOptions, venvDir: string): 
 
       const parserId = await currentParserIdentity();
       const existing = loadExtractionsMap(options.indexPath);
-      const candidates = manifest.entries
-        .filter(entry => {
-          const ext = extname(entry.path).toLowerCase();
-          if (!PRE_EXTRACT_EXTENSIONS.has(ext) || entry.size <= 0 || entry.size > PRE_EXTRACT_MAX_BYTES) {
-            return false;
-          }
-          const rec = existing.get(entry.path);
-          if (
-            rec &&
-            rec.size === entry.size &&
-            rec.mtimeMs === entry.mtime &&
-            rec.maxChars === PRE_EXTRACT_MAX_CHARS &&
-            rec.parserId === parserId &&
-            existsSync(rec.textPath)
-          ) {
-            return false;
-          }
-          return true;
-        })
-        .sort((a, b) => b.mtime - a.mtime);
+      const candidates: FileEntry[] = [];
+      let checked = 0;
+      for (const entry of manifest.entries) {
+        if (application.signal.aborted) return;
+        if (checked > 0 && checked % 64 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
+        checked++;
+        const ext = extname(entry.path).toLowerCase();
+        if (!PRE_EXTRACT_EXTENSIONS.has(ext) || entry.size <= 0 || entry.size > PRE_EXTRACT_MAX_BYTES) {
+          continue;
+        }
+        const rec = existing.get(entry.path);
+        if (
+          rec &&
+          rec.size === entry.size &&
+          rec.mtimeMs === entry.mtime &&
+          rec.maxChars === PRE_EXTRACT_MAX_CHARS &&
+          rec.parserId === parserId
+        ) {
+          const present = await access(rec.textPath).then(() => true, () => false);
+          if (present) continue;
+        }
+        candidates.push(entry);
+      }
+      candidates.sort((a, b) => b.mtime - a.mtime);
 
       if (candidates.length === 0) return;
 

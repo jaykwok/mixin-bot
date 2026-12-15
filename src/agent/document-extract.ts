@@ -577,7 +577,7 @@ async function rememberExtraction(params: {
     }
 
     if (sourceRelPath !== undefined) {
-      recordExtractionInDb(
+      await recordExtractionInDb(
         options.indexPath,
         {
           relPath: sourceRelPath,
@@ -594,6 +594,7 @@ async function rememberExtraction(params: {
           truncated: extracted.truncated,
         },
         textBuffer.toString("utf8"),
+        signal,
       );
     }
   } catch {

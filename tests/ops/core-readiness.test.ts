@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { serviceReady } from "../../ops/core/readiness.ts";
+import { confirmRunningReady, serviceReady } from "../../ops/core/readiness.ts";
 import { createServiceHost, type ServiceHostOptions } from "../../ops/core/service-host.ts";
 import { runServiceCommand } from "../../ops/core/service.ts";
 import { recoverMaintenance } from "../../ops/core/maintenance-recovery.ts";
@@ -93,3 +93,41 @@ test("真实部署锁、磁盘维护状态和 HTTP 就绪通过后，服务控�
     const lock = acquireDeploymentLock(f.root); lock.close();
   } finally { await server.stop(true); await f.cleanup(); }
 }, 15_000);
+
+test("confirmRunningReady：同身份运行中实例偶发单次探针未就绪会短暂复核，停机或换身份立即失败不重试", async () => {
+  let transientCalls = 0;
+  const recovered = await confirmRunningReady(
+    async () => ({ role: "candidate", state: "running", ready: ++transientCalls >= 2 }),
+    facts => facts.role === "candidate" && facts.state === "running",
+    { retries: 2, delayMs: 5 },
+  );
+  expect(recovered.ready).toBe(true);
+  expect(transientCalls).toBe(2);
+
+  let stoppedCalls = 0;
+  const stopped = await confirmRunningReady(
+    async () => { stoppedCalls++; return { role: "candidate", state: "stopped", ready: false }; },
+    facts => facts.role === "candidate" && facts.state === "running",
+    { retries: 2, delayMs: 5 },
+  );
+  expect(stopped.state).toBe("stopped");
+  expect(stoppedCalls).toBe(1);
+
+  let swappedCalls = 0;
+  const swapped = await confirmRunningReady(
+    async () => { swappedCalls++; return { role: "original", state: "running", ready: false }; },
+    facts => facts.role === "candidate" && facts.state === "running",
+    { retries: 2, delayMs: 5 },
+  );
+  expect(swapped.role).toBe("original");
+  expect(swappedCalls).toBe(1);
+
+  let stuckCalls = 0;
+  const stuck = await confirmRunningReady(
+    async () => { stuckCalls++; return { role: "candidate", state: "running", ready: false }; },
+    facts => facts.role === "candidate" && facts.state === "running",
+    { retries: 2, delayMs: 5 },
+  );
+  expect(stuck.ready).toBe(false);
+  expect(stuckCalls).toBe(3);
+});

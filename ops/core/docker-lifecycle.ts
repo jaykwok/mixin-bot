@@ -204,7 +204,7 @@ async function dockerSession(context: DeploymentContext<DockerInput>): Promise<D
       const owned = supported && (!saved || isOriginal(saved)) && (!current || isOriginal(current) || isCandidate(current)) && code;
       const running = !!current && (current.running || current.status === "restarting"), role = !current ? "absent" : isOriginal(current) ? "original" : "candidate";
       return { owned, role, state: !current ? "absent" : running ? "running" : "stopped",
-        ready: running && await serviceReady(project, 2500, role === "candidate" ? candidateBuild() : {}) };
+        ready: running && await serviceReady(project, undefined, role === "candidate" ? candidateBuild() : {}) };
     },
     async preflight(direction) {
       if (direction === "forward" && !present) throw new MaintenanceRefused(`继续需要记录的候选镜像 ${candidate!.image_id}，但它已不存在；请恢复完全相同的镜像（同一 image ID）后重试，重新构建的镜像不能代替。本次${noun}尚未开始迁移时也可以回滚`);

@@ -1,4 +1,5 @@
 import { archiveFixture as rm, testTempDir as tmpdir } from "../helpers/temp.ts";
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, writeFile, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -11,7 +12,7 @@ import {
   materialsRecords,
   scanWorkspace,
 } from "../../src/agent/materials-index.ts";
-import { materialsDbPath, rankMaterialsGrep } from "../../src/agent/materials-db.ts";
+import { hasMaterialsDbSynced, materialsDbPath, rankMaterialsGrep, syncMaterialsIndexDb } from "../../src/agent/materials-db.ts";
 import { MATERIALS_INDEX_MAX_DEPTH } from "../../src/core/config.ts";
 
 test("a deep branch cannot hide a shallow sibling", async () => {
@@ -327,6 +328,89 @@ describe("materials index", () => {
       await expect(stat(indexPath)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       await application.drain();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("syncMaterialsIndexDb yields cooperatively so loopback /health probes stay responsive while indexing and purging batches", async () => {
+    const { root, workspace } = await makeWorkspace();
+    const indexPath = join(root, "materials.md");
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ ok: true }) });
+    try {
+      const sample = "2026-12-15 量子密信开放平台接口与预算核算 QKD-100 审批流程明细表\n".repeat(400);
+      const entries = [];
+      for (let i = 0; i < 40; i++) {
+        const rel = `doc-${i}.txt`;
+        await writeFile(join(workspace, rel), `${sample}文档编号-${i}\n`);
+        entries.push({ path: rel, size: Buffer.byteLength(`${sample}文档编号-${i}\n`), mtime: 1_700_000_000_000 + i });
+      }
+      let probeTicks = 0;
+      let maxProbeMs = 0;
+      let running = true;
+      const probing = (async () => {
+        while (running) {
+          const started = performance.now();
+          const res = await fetch(`http://127.0.0.1:${server.port}/health`);
+          expect(res.ok).toBe(true);
+          maxProbeMs = Math.max(maxProbeMs, performance.now() - started);
+          probeTicks++;
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      })();
+      await syncMaterialsIndexDb(workspace, indexPath, entries);
+      // Also exercise batched purge + upsert when a large subset is removed.
+      const kept = entries.slice(0, 5);
+      await syncMaterialsIndexDb(workspace, indexPath, kept);
+      running = false;
+      await probing;
+      expect(probeTicks).toBeGreaterThanOrEqual(2);
+      expect(maxProbeMs).toBeLessThan(1000);
+      expect(hasMaterialsDbSynced(indexPath, kept.length)).toBe(true);
+      const ranked = rankMaterialsGrep(indexPath, kept, ["文档编号-3"]);
+      expect(ranked[0]?.path).toBe("doc-3.txt");
+    } finally {
+      await server.stop(true);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("syncMaterialsIndexDb uses short busy_timeout with async backoff so SQLite write-lock contention does not stall /health", async () => {
+    const { root, workspace } = await makeWorkspace();
+    const indexPath = join(root, "materials.md");
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ ok: true }) });
+    let holder: Database | undefined;
+    try {
+      await writeFile(join(workspace, "a.txt"), "initial");
+      await syncMaterialsIndexDb(workspace, indexPath, [{ path: "a.txt", size: 7, mtime: 1000 }]);
+
+      holder = new Database(materialsDbPath(indexPath));
+      holder.exec("BEGIN IMMEDIATE;");
+      setTimeout(() => { try { holder?.exec("COMMIT;"); holder?.close(); holder = undefined; } catch {} }, 450);
+
+      let maxProbeMs = 0;
+      let running = true;
+      const probing = (async () => {
+        while (running) {
+          const started = performance.now();
+          const res = await fetch(`http://127.0.0.1:${server.port}/health`);
+          expect(res.ok).toBe(true);
+          maxProbeMs = Math.max(maxProbeMs, performance.now() - started);
+          await new Promise(resolve => setTimeout(resolve, 15));
+        }
+      })();
+
+      await writeFile(join(workspace, "b.txt"), "after-lock");
+      await syncMaterialsIndexDb(workspace, indexPath, [
+        { path: "a.txt", size: 7, mtime: 1000 },
+        { path: "b.txt", size: 10, mtime: 2000 },
+      ]);
+      running = false;
+      await probing;
+      expect(maxProbeMs).toBeLessThan(1000);
+      expect(hasMaterialsDbSynced(indexPath, 2)).toBe(true);
+    } finally {
+      try { holder?.exec("ROLLBACK;"); holder?.close(); } catch {}
+      await server.stop(true);
       await rm(root, { recursive: true, force: true });
     }
   });

@@ -131,13 +131,13 @@ function windowsSession(context: DeploymentContext): DeploymentSession {
         const reached = current.execution?.checkpoint, candidate = current.committed
           || reached?.direction === "forward" && (reached.step === "install-candidate" || reached.step === "start-verification");
         return { owned: facts.owned && facts.state !== "unsupported", role: facts.state === "absent" ? "absent" : candidate ? "candidate" : "original", state,
-          ready: facts.state === "running" && await serviceReady(project, 2500, candidate && build ? { build } : {}) };
+          ready: facts.state === "running" && await serviceReady(project, undefined, candidate && build ? { build } : {}) };
       }
       const record = context.record(), head = (await git!.identity()).head;
       const candidate = head === record.target_sha && (head !== record.original_sha || current.dataPhase !== "unprepared");
       return { owned: facts.owned && ["running", "stopped"].includes(facts.state) && facts.identity === initial!.identity && [record.original_sha, record.target_sha].includes(head),
         role: facts.state === "absent" ? "absent" : candidate ? "candidate" : "original", state,
-        ready: facts.state === "running" && await serviceReady(project, 2500, { build: head.slice(0, 12) }) };
+        ready: facts.state === "running" && await serviceReady(project, undefined, { build: head.slice(0, 12) }) };
     },
     async effect(step, cancellation) {
       switch (step) {

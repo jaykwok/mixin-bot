@@ -86,7 +86,7 @@ export function createServiceHost(options: ServiceHostOptions): ServiceControlHo
     async stop() { const adapter = held(); if (!expected) throw new Error("尚未核对部署身份"); await adapter.stop(expected); },
     async start() { const adapter = held(); if (!expected) throw new Error("尚未核对部署身份"); await adapter.start(expected); },
     async waitReady() {
-      const until = performance.now() + (options.readyTimeoutMs ?? 30_000);
+      const until = performance.now() + (options.readyTimeoutMs ?? 90_000);
       do {
         const facts = await held().inspect();
         if (!facts.owned || facts.identity !== expected) throw new MaintenanceRefused("等待就绪期间部署身份发生变化");

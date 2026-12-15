@@ -66,6 +66,8 @@ let router: InboundRouter | undefined;
 let push: PushService | undefined;
 let takeover: Takeover | undefined;
 let dailyScan: ReturnType<typeof setTimeout> | undefined;
+let startupTimer: ReturnType<typeof setTimeout> | undefined;
+const STARTUP_BACKGROUND_DELAY_MS = 15_000;
 const instanceFile = join(STATE_DIR, "instance.json");
 const adminToken = randomBytes(32).toString("hex");
 const instanceId = randomUUID();
@@ -88,6 +90,7 @@ async function shutdown(reason: string, code = 0): Promise<void> {
   codemodeWorkers.stop();
   if (timer) clearInterval(timer);
   clearTimeout(dailyScan);
+  clearTimeout(startupTimer);
   // No new events: the stream closes before anything else stops.
   const streamStopped = stream?.stop();
   application.abort();
@@ -154,9 +157,17 @@ try {
   const materialPaths = { workspaceDir: resolve(LAYOUT.workspace), indexPath: resolve(LAYOUT.materialsIndex), ignorePath: resolve(LAYOUT.materialsIgnore) };
   const documentEnv = runtimeSetting("BOT_DOCUMENT_ENV");
   const venvDir = documentEnv ? resolve(documentEnv) : undefined;
+  const safeHealth = <T>(name: string, read: () => T): T | undefined => {
+    try { return read(); }
+    catch (error) { log.error(`健康状态（${name}）读取失败: ${String(error)}`); return undefined; }
+  };
   const app = createApp({ isStopping: () => stopping, adminToken, instanceId, startedAt, shutdown: () => void shutdown("local control"),
     read: reads,
-    health: () => ({ stream: stream?.status(), directory: directory.status(), attention: messages?.attention() }),
+    health: () => ({
+      stream: safeHealth("stream", () => stream?.status()),
+      directory: safeHealth("directory", () => directory.status()),
+      attention: safeHealth("attention", () => messages?.attention()),
+    }),
     listDepartments: (parent, signal) => directoryClient.childDepartments(parent, AbortSignal.any([signal, application.signal])),
     describeDepartments: (ids, signal) => directoryClient.describe(ids, AbortSignal.any([signal, application.signal])),
     scopePaths: () => directory.scopePaths(),
@@ -290,8 +301,20 @@ try {
     }).finally(() => { maintenance = undefined; });
   };
   timer = setInterval(() => { try { maintain(); } catch (error) { log.error(String(error)); } }, MAINTENANCE_INTERVAL_MS);
-  maintain();
-  void refreshMaterialsIndex(materialPaths, !LAYOUT.externalWorkspace, { venvDir: venvDir ?? resolve(LAYOUT.documentEnv) }).catch(() => {});
+  // Defer non-urgent startup sweeps and full workspace indexing past the post-start readiness check window so they
+  // do not contend with /health probes or Stream connection; on-demand requests still refresh materials immediately.
+  startupTimer = setTimeout(() => {
+    startupTimer = undefined;
+    if (stopping || application.signal.aborted) return;
+    try { maintain(); } catch (error) { log.error(String(error)); }
+    const refresh = () => {
+      if (stopping || application.signal.aborted) return;
+      void refreshMaterialsIndex(materialPaths, !LAYOUT.externalWorkspace, { venvDir: venvDir ?? resolve(LAYOUT.documentEnv) }).catch(() => {});
+    };
+    if (maintenance) void maintenance.finally(refresh);
+    else refresh();
+  }, STARTUP_BACKGROUND_DELAY_MS);
+  startupTimer.unref?.();
   log.info(`服务启动完成，监听地址: ${HOST}:${PORT}；程序 v${APP_VERSION}${APP_BUILD ? ` 构建 ${APP_BUILD}` : ""}，数据格式 ${DATA_VERSION}`);
 } catch (error) {
   log.error("服务启动失败: " + String(error));
