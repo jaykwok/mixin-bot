@@ -17,6 +17,8 @@ const CHUNK_TARGET_CHARS = 2000;
 const TOKENIZE_SLICE_MS = 15;
 const PURGE_BATCH_SIZE = 32;
 const UPSERT_BATCH_SIZE = 200;
+const WRITE_BATCH_FILES = 16;
+const WRITE_BATCH_BYTES = 256 * 1024;
 const SQLITE_BUSY_TIMEOUT_MS = 150;
 const ASYNC_LOCK_RETRIES = 4;
 
@@ -642,6 +644,22 @@ export async function syncMaterialsIndexDb(
 
   if (plainToRead.length === 0) return;
   const root = resolve(workspaceDir);
+  type ReadyPlain = { entry: FileEntry; hash: string; prepared: PreparedDocumentChunks };
+  const pendingWrites: ReadyPlain[] = [];
+  let pendingBytes = 0;
+  const flushPlainWrites = async () => {
+    if (pendingWrites.length === 0) return;
+    const batch = pendingWrites.splice(0, pendingWrites.length);
+    pendingBytes = 0;
+    await withMaterialsDbAsync(indexPath, db => {
+      db.transaction(() => {
+        for (const { entry, hash, prepared } of batch) {
+          writePreparedDocumentChunks(db, entry.path, "plain", entry.size, entry.mtime, hash, prepared);
+        }
+      })();
+    }, undefined);
+    await yieldEventLoop();
+  };
   for (const entry of plainToRead) {
     if (application.signal.aborted) return;
     const content = await readBoundedPlainFile(join(root, entry.path), PLAIN_REBUILD_MAX_FILE_BYTES);
@@ -655,13 +673,13 @@ export async function syncMaterialsIndexDb(
       continue;
     }
     if (application.signal.aborted) return;
-    await withMaterialsDbAsync(indexPath, db => {
-      db.transaction(() => {
-        writePreparedDocumentChunks(db, entry.path, "plain", entry.size, entry.mtime, hash, prepared);
-      })();
-    }, undefined);
-    await yieldEventLoop();
+    pendingWrites.push({ entry, hash, prepared });
+    pendingBytes += content.length;
+    if (pendingWrites.length >= WRITE_BATCH_FILES || pendingBytes >= WRITE_BATCH_BYTES) {
+      await flushPlainWrites();
+    }
   }
+  if (!application.signal.aborted) await flushPlainWrites();
 }
 
 export async function recordExtractionInDb(
@@ -820,6 +838,21 @@ export async function indexContentsInDb(
   signal?: AbortSignal,
 ): Promise<void> {
   if (items.length === 0) return;
+  const pendingWrites: { item: ContentIndexItem; prepared: PreparedDocumentChunks }[] = [];
+  let pendingBytes = 0;
+  const flush = async () => {
+    if (pendingWrites.length === 0) return;
+    const batch = pendingWrites.splice(0, pendingWrites.length);
+    pendingBytes = 0;
+    await withMaterialsDbAsync(indexPath, db => {
+      db.transaction(() => {
+        for (const { item, prepared } of batch) {
+          writePreparedDocumentChunks(db, item.relPath, item.kind, item.size, item.mtimeMs, item.textHash, prepared);
+        }
+      })();
+    }, undefined, signal);
+    await yieldEventLoop();
+  };
   for (const item of items) {
     if (signal?.aborted || application.signal.aborted) return;
     let prepared: PreparedDocumentChunks;
@@ -830,13 +863,13 @@ export async function indexContentsInDb(
       continue;
     }
     if (signal?.aborted || application.signal.aborted) return;
-    await withMaterialsDbAsync(indexPath, db => {
-      db.transaction(() => {
-        writePreparedDocumentChunks(db, item.relPath, item.kind, item.size, item.mtimeMs, item.textHash, prepared);
-      })();
-    }, undefined, signal);
-    await yieldEventLoop();
+    pendingWrites.push({ item, prepared });
+    pendingBytes += item.content.length;
+    if (pendingWrites.length >= WRITE_BATCH_FILES || pendingBytes >= WRITE_BATCH_BYTES) {
+      await flush();
+    }
   }
+  if (!signal?.aborted && !application.signal.aborted) await flush();
 }
 
 function recencyScore(mtimeMs: number, now: number): number {
